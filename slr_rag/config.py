@@ -74,6 +74,55 @@ class ReviewConfig(BaseModel):
         return [d for d in (self.exclude_decision, self.unsure_decision) if d]
 
 
+class DimensionDef(BaseModel):
+    """A taxonomy dimension (round 2). Its values are not configured: they grow as tags while coding."""
+
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")  # key in annotations and export; never change it
+    label: str = ""
+    question: str = ""  # shown as help, and the instruction for the AI
+    # hierarchy = a level of the taxonomy tree (one value; the levels together give the paper's cell, in file order);
+    # taxonomy = facet or profile dimension; flexible = free column (tools, formalisms)
+    kind: Literal["hierarchy", "taxonomy", "flexible"] = "taxonomy"
+    multi: bool = False  # several values per paper
+    seed: list[str] = []  # starting values, offered before any paper uses them
+    not_for: list[str] = []  # not applicable to papers having one of these values in a hierarchy dimension
+
+    @property
+    def classifies(self) -> bool:
+        """Part of the taxonomy (hierarchy level or facet), not a free column."""
+        return self.kind != "flexible"
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.label:
+            self.label = self.name.replace("_", " ").capitalize()
+        if self.kind == "hierarchy":
+            self.multi = False  # one value per level, so every paper ends in one cell
+        return self
+
+
+class TaxonomyConfig(ReviewConfig):
+    """Round 2: config/taxonomy.yaml (statuses, decisions, new extraction fields) + config/dimensions.yaml."""
+
+    dimensions: list[DimensionDef] = []
+
+    @model_validator(mode="after")
+    def _check_dims(self):
+        names = [d.name for d in self.dimensions]
+        duplicates = {n for n in names if names.count(n) > 1}
+        if duplicates:
+            raise ValueError(f"duplicate dimension names: {sorted(duplicates)}")
+        return self
+
+    def dimension(self, name: str) -> DimensionDef | None:
+        return next((d for d in self.dimensions if d.name == name), None)
+
+    @property
+    def hierarchy(self) -> list[DimensionDef]:
+        """The levels of the taxonomy tree, general to specific (file order)."""
+        return [d for d in self.dimensions if d.kind == "hierarchy"]
+
+
 class ModelSpec(BaseModel):
     """One entry of chat_models / embedding_models: a LangChain provider + model name + extra kwargs."""
 
@@ -111,6 +160,7 @@ class Settings(BaseModel):
     paper_level_words: int = 300  # "similar to this paper" compares the title + this many words after "Abstract"
     max_context_chars: int = 400_000
     csv_columns: dict[str, list[str]] = {}  # merged over DEFAULT_CSV_COLUMNS
+    annotations_subdir: str = "annotations"  # round 2 uses a copy of the settings (see round2())
 
     @model_validator(mode="after")
     def _check(self):
@@ -137,7 +187,11 @@ class Settings(BaseModel):
 
     @property
     def annotations_dir(self) -> Path:
-        return self.data_dir / "annotations"
+        return self.data_dir / self.annotations_subdir
+
+    def round2(self) -> "Settings":
+        """The same settings with annotations in data/new_annotations/, so round 2 never writes round-1 files."""
+        return self.model_copy(update={"annotations_subdir": "new_annotations"})
 
 
 def _read_yaml(path: Path) -> dict:
@@ -155,3 +209,20 @@ def load_settings(path: Path | None = None) -> Settings:
 def load_review(path: Path | None = None) -> ReviewConfig:
     path = path or Path(os.environ.get("SLR_REVIEW", CONFIG_DIR / "review.yaml"))
     return ReviewConfig(**_read_yaml(path))
+
+
+def taxonomy_paths() -> tuple[Path, Path]:
+    """config/taxonomy.yaml (edited by hand) and config/dimensions.yaml (also written by the app)."""
+    return (Path(os.environ.get("SLR_TAXONOMY", CONFIG_DIR / "taxonomy.yaml")),
+            Path(os.environ.get("SLR_DIMENSIONS", CONFIG_DIR / "dimensions.yaml")))
+
+
+def load_taxonomy(review: ReviewConfig) -> TaxonomyConfig:
+    """Round-2 config. Missing files or keys fall back to defaults; exclusion reasons default to review.yaml's."""
+    tax_path, dim_path = taxonomy_paths()
+    data = _read_yaml(tax_path) if tax_path.exists() else {}
+    data.setdefault("statuses", ["todo", "done"])
+    data.setdefault("decisions", ["undecided", "include", "exclude"])
+    data.setdefault("exclusion_reasons", review.exclusion_reasons)
+    dims = (_read_yaml(dim_path).get("dimensions") if dim_path.exists() else None) or []
+    return TaxonomyConfig(**data, dimensions=dims)

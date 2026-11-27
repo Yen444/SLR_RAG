@@ -1,0 +1,426 @@
+# Taxonomy dimensions (round 2), from general to specific. Edited by hand or with "+ Dimension" in the app
+# (which rewrites this file, so comments other than this header are lost).
+#   name:     key in data/new_annotations and the export; keep it when you rename the label
+#   label:    shown in the app
+#   question: what the dimension answers (help text, and the instruction for the AI)
+#   kind:     hierarchy (a level of the taxonomy tree: one value; the levels in file order give the paper's cell)
+#             | taxonomy (facet or profile) | flexible (free columns: tools, formalisms, ...)
+#   multi:    several values per paper (false = one value; always false for hierarchy levels)
+#   seed:     starting values (the values grow as tags while coding; definitions are edited in the app)
+#   not_for:  hierarchy values for which the dimension does not apply (left empty, skipped by the AI)
+
+dimensions:
+- name: aim
+  label: L1 Primary aim (role of the generated event data)
+  question: "Why does the approach generate event data, i.e. what role does the generated log play? The event data\
+    \ IS the product, handed over for other uses (benchmarking, testing, training, privacy):\n  data generation\
+    \ = a new, standalone log is produced (from a model, parameters or a learned distribution);\n  data augmentation\
+    \ = an existing log is enlarged or enriched; the output keeps the original traces plus\n  added or modified\
+    \ ones (e.g. more training data for predictive monitoring). This is the purpose; the mechanism\n  (trace transformation,\
+    \ LSTM, simulation ...) is coded in L3, so augmentation can use any L3 paradigm.\nModel development = the product\
+    \ is a (faithful) simulation model; generated logs mainly show its fidelity. Analysis = simulation is run to\
+    \ answer a question (what-if, redesign, optimisation, forecasting, decision support); the log is a by-product\
+    \ from which KPIs are computed. Other aim = generation serves another task (model validation, model composition,\
+    \ reasoning). No event data = only a model or specification is built/transformed (review boundary)."
+  kind: hierarchy
+  multi: false
+  seed:
+  - synthetic data generation
+  - synthetic data augmentation
+  - simulation model development
+  - simulation-based analysis / decision support
+  - other primary aim (generation as a means)
+  - no event data (model construction / transformation only)
+- name: behaviour_source
+  label: L2 Behaviour source
+  question: Where does the generated behaviour come from? Specified model = a human writes the model/rules; generator
+    parameters = only numeric/structural settings, no model and no data (random or parametric generators); observed
+    event data = historical event logs; observed + expert = event data completed or corrected by domain experts;
+    observed other data = sensor, ERP/MES or other execution records that are not an event log yet.
+  kind: hierarchy
+  multi: false
+  seed:
+  - specified model
+  - generator parameters
+  - observed event data
+  - observed event data + expert knowledge
+  - observed other execution data
+- name: generation_paradigm
+  label: L3 Generation paradigm
+  question: What family of mechanism writes the events? (The concrete technique is facet F2.) Hybrid = two families
+    both produce or shape the events (e.g. deep generative + simulation, simulation + real-system execution, DES
+    + system dynamics).
+  kind: hierarchy
+  multi: false
+  seed:
+  - simulation
+  - reasoning & inference
+  - statistical sampling
+  - deep generative
+  - log augmentation
+  - hybrid
+- name: behaviour_representation
+  label: L4 Behaviour representation
+  question: In what form is the behaviour held when events are produced? Learned = only inside a trained model;
+    observed traces = recorded traces drive generation directly, without an explicit model.
+  kind: hierarchy
+  multi: false
+  seed:
+  - procedural model
+  - declarative model
+  - hybrid procedural-declarative
+  - object-centric model
+  - agent / organisational model
+  - rules & goals
+  - Markov chain / frequencies
+  - learned (neural)
+  - observed traces
+- name: model_acquisition
+  label: F1 Model acquisition (supporting mechanism)
+  question: How does the executable model/generator come to exist before events are produced? given = used as supplied;
+    transformed = compiled or mapped into another formalism/simulator; discovered = mined/parameterised from data;
+    modified = mutated, extended, redesigned or varied; calibrated = settings tuned in a simulate-compare loop;
+    trained = neural network fitted to data.
+  kind: taxonomy
+  multi: true
+  seed:
+  - given
+  - randomly generated
+  - transformed / compiled
+  - discovered from data
+  - discovered + expert-refined
+  - modified (mutation, deviation, variant, redesign)
+  - calibrated in a loop
+  - trained (ML/DL)
+- name: technique
+  label: F2 Generation technique
+  question: The concrete technique that writes the events, as "family / technique" (several only for hybrids).
+  kind: taxonomy
+  multi: true
+  seed:
+  - simulation / discrete-event
+  - simulation / token game or playout
+  - simulation / agent-based
+  - simulation / system dynamics
+  - reasoning / ASP
+  - reasoning / CSP or SAT
+  - reasoning / abduction
+  - reasoning / automaton path sampling
+  - reasoning / probabilistic programming
+  - statistical / Markov chain
+  - statistical / frequency sampling or forecasting
+  - deep generative / LSTM or transformer
+  - deep generative / GAN, VAE or diffusion
+  - log augmentation / insert-delete-replace
+  - real-system execution
+- name: hybrid_pattern
+  label: F3 Hybridisation pattern
+  question: How are mechanisms combined? sequential = one's output feeds the next; embedded = a learned/other component
+    is called inside the simulation at runtime; feedback = levels exchange parameters repeatedly; generate-and-test
+    = generate, evaluate against a target, regenerate.
+  kind: taxonomy
+  multi: false
+  seed:
+  - single mechanism
+  - sequential pipeline
+  - embedded at runtime
+  - multi-level feedback
+  - generate-and-test loop
+- name: time_semantics
+  label: F4 Time semantics
+  question: How is time produced? order only = no real timestamps; sampled durations = timestamps from distributions
+    without resource queueing; resource-constrained = discrete-event clock with contention/queues/calendars; aggregate
+    = time windows.
+  kind: taxonomy
+  multi: false
+  seed:
+  - order only (no timestamps)
+  - sampled durations (no contention)
+  - resource-constrained (queues, calendars)
+  - aggregate (time windows)
+- name: initial_state
+  label: F5 Initial state
+  question: Does generation start from an empty system (long-term) or from a reconstructed current state of running
+    cases (short-term)?
+  kind: taxonomy
+  multi: false
+  seed:
+  - empty system (long-term)
+  - current state (short-term)
+- name: generation_control
+  label: F6 Generation control
+  question: What can the user steer about the output beyond running the model? reproduce = output follows the model
+    only; scenario parameters = what-if changes; targeted = the generator aims at given output properties.
+  kind: taxonomy
+  multi: true
+  seed:
+  - reproduce model behaviour
+  - scenario parameters (what-if)
+  - target log features or purposes
+  - concept drift
+  - noise / deviations with ground truth
+  - negative (non-conforming) traces
+  - conditional generation
+  - privacy guarantee
+- name: contribution_focus
+  label: F7 Contribution focus
+  question: Which part does the paper itself contribute? engine = new way to produce events; acquisition = new way
+    to obtain the model; component = one model component improved (arrivals, delays, calendars, resource behaviour);
+    control = steering the output; state = initialisation; interoperability = formats/mappings/specifications; implementation
+    = tool/library of existing methods; application = applies existing methods to a case.
+  kind: taxonomy
+  multi: true
+  seed:
+  - generation engine / semantics
+  - model acquisition method
+  - single model component
+  - generation control
+  - state initialisation
+  - interoperability / transformation
+  - implementation (tool or library)
+  - application study
+- name: p_control_flow
+  label: P1 Control flow
+  question: Which control-flow behaviour can the generator produce (as demonstrated)? Choose every level that applies.
+  kind: taxonomy
+  multi: true
+  seed:
+  - activity sequences only
+  - exclusive choice
+  - concurrency
+  - loops
+  - long-term dependencies
+  - declarative constraints
+  - sub-processes / multi-instance
+  - non-conforming behaviour
+  not_for:
+  - no event data (model construction / transformation only)
+- name: p_time
+  label: P2 Time
+  question: How is the time perspective covered? From no timestamps to resource-driven waiting and calendars.
+  kind: taxonomy
+  multi: true
+  seed:
+  - no timestamps (order only)
+  - single timestamp
+  - start and end timestamps (lifecycle)
+  - activity duration distributions
+  - case arrival process
+  - waiting from resource contention
+  - calendars / working hours
+  - extraneous delays
+  - time-varying behaviour (drift, seasonality)
+  not_for:
+  - no event data (model construction / transformation only)
+- name: p_resources
+  label: P3 Resources
+  question: How is the resource perspective covered? From none to individual behaviour and organisational structure.
+  kind: taxonomy
+  multi: true
+  seed:
+  - no resources
+  - resource label only
+  - pools / roles
+  - individual resources
+  - resource availability calendars
+  - allocation policy
+  - resource behaviour (workload, multitasking, fatigue)
+  - organisational structure / hierarchy
+  not_for:
+  - no event data (model construction / transformation only)
+- name: p_data
+  label: P4 Data
+  question: How is the data perspective covered? From none to correlated, semantically realistic values that drive
+    routing.
+  kind: taxonomy
+  multi: true
+  seed:
+  - no data attributes
+  - case attributes
+  - event attributes
+  - data-dependent routing (guards, decisions)
+  - correlated / conditional values
+  - semantically realistic values (ontology, LLM)
+  - data updates during execution
+  not_for:
+  - no event data (model construction / transformation only)
+- name: p_multi_case
+  label: P5 Case and object interaction
+  question: Are cases generated independently, or do cases, objects or processes interact?
+  kind: taxonomy
+  multi: true
+  seed:
+  - independent cases
+  - inter-case resource contention
+  - batching
+  - object-centric relations
+  - multiple interacting processes / organisations
+  - message exchange
+  not_for:
+  - no event data (model construction / transformation only)
+- name: p_further
+  label: P6 Further perspectives / log types
+  question: Further perspectives or special event data (cost, location, sensor/IoT, UI and screenshots, security/access,
+    data quality issues).
+  kind: taxonomy
+  multi: true
+  seed:
+  - cost
+  - location
+  - sensor / IoT data
+  - UI events and screenshots
+  - security / access data
+  - recording errors / data-quality issues
+  not_for:
+  - no event data (model construction / transformation only)
+- name: ground_truth
+  label: G1 Ground truth delivered
+  question: Which ground truth comes with the generated data (for evaluating techniques that use it)?
+  kind: taxonomy
+  multi: true
+  seed:
+  - none
+  - reference process model
+  - deviation / noise labels
+  - concept-drift points
+  - trace class or outcome labels
+  - known causes of behaviour
+  - privacy guarantee (epsilon)
+  not_for:
+  - no event data (model construction / transformation only)
+- name: output_format
+  label: G2 Output format
+  question: In which format(s) is the generated event data written?
+  kind: flexible
+  multi: true
+  seed:
+  - XES
+  - CSV
+  - OCEL (JSON/XML/SQLite)
+  - event stream
+  - database records
+  - tool-specific format
+  not_for:
+  - no event data (model construction / transformation only)
+- name: required_input
+  label: H1 Required input
+  question: What must a user supply to run the approach? For event logs, name the minimum attributes needed.
+  kind: taxonomy
+  multi: true
+  seed:
+  - nothing but parameters
+  - process model
+  - process model + simulation parameters
+  - event log (activity + one timestamp)
+  - event log (start + end timestamps)
+  - event log with resources
+  - additional data (expert input, sensors, system data)
+- name: configuration_interface
+  label: H2 Configuration interface
+  question: How does a user configure the generator?
+  kind: taxonomy
+  multi: true
+  seed:
+  - graphical user interface
+  - configuration file (YAML/JSON/XML)
+  - programming API / library
+  - command line
+  - annotations in the model
+  - not configurable
+- name: configurable_aspects
+  label: H3 Configurable aspects
+  question: What can the user explicitly configure?
+  kind: taxonomy
+  multi: true
+  seed:
+  - number of cases / log size
+  - arrival process
+  - durations
+  - routing probabilities
+  - resources and calendars
+  - data attribute domains
+  - noise / deviations
+  - random seed (reproducible)
+  - simulation horizon / start time
+- name: evaluation_type
+  label: I1 Evaluation type
+  question: How is the approach or its generated data evaluated?
+  kind: taxonomy
+  multi: true
+  seed:
+  - no evaluation
+  - illustrative example
+  - case study
+  - comparison with real event log
+  - comparison with other generators
+  - downstream utility (task performance)
+  - expert evaluation
+  - scalability / runtime
+- name: fidelity_measures
+  label: I2 Fidelity measures (by perspective)
+  question: Which kinds of measures compare generated and real/expected data? Group them by perspective.
+  kind: taxonomy
+  multi: true
+  seed:
+  - control flow (fitness, precision, CFLD, n-gram)
+  - time (EMD of durations, cycle time)
+  - resources (utilisation, handover)
+  - data attributes (distribution distance)
+  - KPI comparison
+  - privacy / disclosure risk
+  - log features / diversity
+  not_for:
+  - no event data (model construction / transformation only)
+- name: evaluation_data
+  label: I3 Evaluation data
+  question: What data is the evaluation run on?
+  kind: flexible
+  multi: true
+  seed:
+  - public real logs (BPIC etc.)
+  - synthetic logs or models
+  - private / industrial data
+  - none
+  not_for:
+  - no event data (model construction / transformation only)
+- name: availability
+  label: J1 Availability
+  question: Can others use it? Only count a stated link or repository as available.
+  kind: taxonomy
+  multi: false
+  seed:
+  - open-source code
+  - tool available (binary, web)
+  - available on request
+  - not available
+- name: usage_context
+  label: Usage context
+  question: What the generated data or simulation is used for in the paper (benchmarking, what-if, optimisation,
+    decision support, ML training, privacy, validation, teaching).
+  kind: flexible
+  multi: true
+  seed:
+  - benchmarking / testing PM techniques
+  - what-if / redesign analysis
+  - optimisation loop
+  - operational decision support
+  - ML training / augmentation
+  - privacy-preserving release
+  - model validation
+  - teaching
+- name: formalism
+  label: Formalism / notation
+  question: Concrete modelling formalisms or notations (e.g. BPMN, CPN, Declare, DPN, OCPN, DCR, YAWL, CMMN).
+  kind: flexible
+  multi: true
+- name: tools
+  label: Tools
+  question: Existing tools, simulators or libraries used or extended (e.g. SIMOD, Prosimos, CPN Tools, BIMP, PM4Py,
+    Clingo).
+  kind: flexible
+  multi: true
+- name: other
+  label: Other characteristics
+  question: Anything worth tagging that fits no dimension yet (candidates for new dimensions or values).
+  kind: flexible
+  multi: true

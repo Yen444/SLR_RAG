@@ -4,7 +4,7 @@ A local tool for working through a collection of research papers (e.g. for a sys
 
 - **Browse** papers in the sidebar. Each database (top-level folder of `papers/`) is listed with its number of papers; click one to show its papers, click again to close it. Two rows of buttons filter the lists and combine: **Status** (All / Todo / In progress / Done / Pending) and **Decision** (Include / Exclude / Maybe; click the selected one again to show all decisions). Counts follow the other row. Decisions never hide papers from a status; only Todo leaves out pending papers. The app always starts on Todo, also after a browser refresh. The search narrows the lists too; a search with no database open searches all of them. Click a row to open a paper, or use ◀ ▶.
 - **View** one paper, or two side by side (compare mode), in the PDF.js viewer: scroll, page box, zoom, thumbnails and Ctrl+F search. It's downloaded once into `static/` on first start.
-- **Extract** information into fields you define in `config/review.yaml`. **Fill with AI** pre-fills every field with a supporting quote and page number; you review, edit and save.
+- **Extract** information into fields you define in `config/review.yaml`. **Fill with AI** pre-fills every field with a supporting quote and page number; you review, edit and save. In compare mode, **Copy from right paper** / **Copy from left paper** puts all extraction values of one paper into the other's form (empty fields are not copied; AI quotes stay with their paper), stored when you click **Save**. Its tags and approaches are added to the other paper's and saved right away.
 - **Chat** about the open paper. The full paper text is sent to the model, so answers cite pages. You can also ask *"which papers in my collection are related?"* and the chat searches your collection.
 - **Track** status (todo / in progress / done, set by hand), the decision with exclusion reason (dropdown) and an exclusion note, related papers (pick a database, then a paper; links work in both directions and across databases) with a relation note. Click 🕓 in the paper header to mark a paper as **Pending** (to deal with later, whatever its status or decision) and optionally write a pending note; the **Pending** button lists these papers (🕓 and their status before the title, the note as tooltip). Pending papers are left out of Todo / In progress / Done and their counts until you unmark them; **All** still shows them. These are saved as soon as you change them (a "Saved ✓" message appears); the extraction form is saved with its **Save** button.
 - **Find related papers** in your collection (RAG: embeddings + Chroma):
@@ -107,7 +107,29 @@ Use these when the categories aren't fixed in advance. They grow while you read.
   - approach names and descriptions, edited right in the table;
   - rename or merge tags, merge or delete approaches;
   - which tags occur together, and which tags each approach's papers have. Use these to find approaches in your tags.
+- **Notes** (sidebar → **📝 Notes**): type a thought and press Enter. It is saved with the date and linked to the paper open on the left (untick **Link to the open paper** for a general note). Click the paper under a note to open it, ✏️ to edit, 🗑️ to delete. A paper's notes also show under its tags and approaches, and all notes are under **Notes** in the Tags & approaches overview.
 - **Export:** the Export CSV and `data/reviewed/` copies get `review_tags` and `review_approaches` columns. **Export approaches** downloads the codebook (number, name, description, papers).
+
+## Round 2: re-coding for the taxonomy
+
+Switch the sidebar to **Round 2 · taxonomy**. Round 2 has its own data (`data/new_annotations/`), so round 1 is never changed. Switch back to Round 1 at any time.
+
+- **Config:**
+  - `config/taxonomy.yaml`: round-2 statuses, decisions (`undecided` until you decide, then include or exclude, no maybe), the **new extraction fields** (R1 Scope · R2 Input · R3 Mechanism: overall vs core workflow, supporting mechanism · R4 Output and perspectives · R5 Evaluation, incl. "No evaluation" · R6 Contribution and tool · R7 Configuration · R8 Notes) and the instructions for every AI button.
+  - `config/dimensions.yaml`: the **dimensions**, from general to specific. `kind: hierarchy` are the levels of the taxonomy tree (L1 primary aim › L2 behaviour source › L3 generation paradigm › L4 behaviour representation; one value each, together the paper's **cell**). `kind: taxonomy` are facets and profiles (F1–F7, P1–P6 perspective profile, G/H/I/J comparison), `kind: flexible` free columns. `not_for` lists hierarchy values for which a dimension doesn't apply (e.g. output perspectives when there is no event data): it is hidden on the paper, skipped by the AI and not counted as missing. The values of a dimension aren't configured (apart from `seed` values): they grow as tags while you code.
+  - `data/new_dimension_values.json`: definitions of the values (edited in the overview, given to the AI, exported).
+- **On each paper:**
+  1. **Decision box:** shows the round-1 decision and reasons (read only) above the new decision. **✨ Suggest decision** proposes include/exclude with reasons, a rationale and the evidence page; **Accept** takes it. Round-1 tags, approaches and notes are shown read only. Linked papers, the relation note and the pending mark are carried over from round 1 and stay editable.
+  2. **📝 Extraction (old | new):** round 1 read only on the left, the new form on the right. **✨ Fill with AI** fills all sections or only the one you pick, and gets your round-1 coding as hints. Nothing is saved before **💾 Save**. **Wide extraction** hides the PDF so both columns get the full width; an evidence link brings the PDF back.
+  3. **🧬 Dimensions:** the hierarchy first (with the paper's cell), then facets and profiles, then free columns. Pick a value or type a new one. **✨ Suggest with AI** works in two steps: the hierarchy levels first, then the other dimensions for that cell (dimensions that don't apply are skipped). It prefers existing values, marks new ones 🆕, and gives a reason and the page. Save the new extraction first: the AI reads it too. Click **Use** for one dimension or **Use all AI values**. **+ Dimension** adds a dimension for all papers.
+- **Overview** (sidebar → **🧬 Taxonomy**):
+  - **Hierarchy:** the tree with paper counts per node, the cells in use, and the papers of a cell;
+  - **Dimensions:** values with counts and definitions (double-click to edit), the papers with a value, rename/merge, move a value to another dimension, remove a value, edit or add a dimension;
+  - **Box:** every dimension with its values and counts;
+  - **Tables:** dimension × dimension, and round-1 approaches or tags × the values of a dimension;
+  - **Progress & AI:** progress, papers that are done but have an empty (applicable) dimension, how often your values match the AI's, and an AI pre-fill for many papers. The pre-fill only stores suggestions, which you still accept per paper;
+  - **Export:** the taxonomy as Markdown (hierarchy tree, dimensions, values, definitions, counts of included papers) and the round-2 CSV (with a `cell` column).
+- Counts leave out papers excluded in round 2.
 
 ## Data
 
@@ -115,12 +137,15 @@ Use these when the categories aren't fixed in advance. They grow while you read.
 data/
   annotations/<paper_id>.json   # your work: status, decision, fields, AI suggestions, links, notes, tags, approaches
   approaches.json               # numbered approaches with descriptions
+  new_annotations/<paper_id>.json  # round 2: decision, new fields, dimension values, AI suggestions
+  new_dimension_values.json     # round 2: definitions of dimension values
+  notes.json                    # your notebook of thoughts
   text/<paper_id>.json          # cached page text
   chroma/                       # vector index
   catalog.json                  # file → paper_id cache
 ```
 
-`paper_id` is a hash of the PDF content, so renaming or moving a PDF keeps its annotations. `papers/` and `data/` are git-ignored. **Back up `data/annotations/` and `data/approaches.json`**, since that's your review work.
+`paper_id` is a hash of the PDF content, so renaming or moving a PDF keeps its annotations. `papers/` and `data/` are git-ignored. **Back up `data/annotations/`, `data/new_annotations/`, `data/approaches.json`, `data/new_dimension_values.json` and `data/notes.json`**, since that's your review work.
 
 ## Notes
 

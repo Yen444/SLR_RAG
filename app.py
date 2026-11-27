@@ -6,9 +6,9 @@ import mimetypes
 import pandas as pd
 import streamlit as st
 
-from slr_rag import chat, coding, extraction, index, llm, screening, store, viewer
+from slr_rag import assist, chat, coding, extraction, index, llm, notes, screening, store, taxonomy, viewer
 from slr_rag.catalog import scan_papers
-from slr_rag.config import FieldDef, load_review, load_settings
+from slr_rag.config import FieldDef, load_review, load_settings, load_taxonomy, taxonomy_paths
 
 mimetypes.add_type("text/javascript", ".mjs")  # PDF.js modules; the Windows registry may not know .mjs
 
@@ -191,6 +191,7 @@ st.html("""
 try:
     settings = load_settings()
     review = load_review()
+    tax = load_taxonomy(review)  # round 2: config/taxonomy.yaml + config/dimensions.yaml
 except Exception as e:
     st.error(f"Config error: {e}")
     st.stop()
@@ -223,8 +224,20 @@ ss.setdefault("view", "paper")  # "paper" or "coding" (the tags & approaches ove
 csv_stamp = tuple((f.name, f.stat().st_mtime_ns) for f in screening.csv_files(settings))
 papers, scope, records = _scan(str(settings.papers_dir), ss.scan_token, csv_stamp)
 by_id = {p.paper_id: p for p in papers}
-saved = store.load_all(settings)
+# Round 1 = data/annotations/, round 2 (re-coding for the taxonomy) = data/new_annotations/.
+# In round 2 nothing of round 1 is written: `asettings` points the store at the new folder, `cfg` is its config.
+ss.setdefault("round", 1)
+R2 = ss.round == 2
+RK = "r2" if R2 else ""  # in widget/session keys of the extraction form, so the two rounds never mix
+asettings = settings.round2() if R2 else settings
+cfg = tax if R2 else review
+saved1 = store.load_all(settings)
+saved = store.load_all(asettings) if R2 else saved1
+if R2:  # papers not yet opened in round 2 show what they will start with (links, pending mark)
+    for _pid, _a in saved1.items():
+        saved.setdefault(_pid, {k: _a[k] for k in taxonomy.CARRIED_OVER if k in _a})
 approaches = coding.load_approaches(settings)
+all_notes = notes.load_notes(settings)
 
 
 def _sync_reviewed_csvs():
@@ -243,6 +256,13 @@ if scope:
 
 def ann_of(pid: str) -> dict:
     """Always read fresh from disk, so both panels see each other's changes."""
+    if R2:
+        return taxonomy.get(by_id[pid], settings, tax, review)
+    return store.get(by_id[pid], settings, review)
+
+
+def old_ann(pid: str) -> dict:
+    """Round-1 annotation (read only in round 2)."""
     return store.get(by_id[pid], settings, review)
 
 
@@ -251,7 +271,7 @@ PENDING = "__pending__"  # "Pending" button: papers marked to deal with later, w
 
 
 def status_of(pid: str) -> str:
-    return saved.get(pid, {}).get("status", review.statuses[0])
+    return saved.get(pid, {}).get("status", cfg.statuses[0])
 
 
 def pending_of(pid: str) -> bool:
@@ -264,7 +284,7 @@ def database_of(pid: str) -> str:
 
 
 def decision_of(pid: str) -> str:
-    return saved.get(pid, {}).get("decision", review.decisions[0])
+    return saved.get(pid, {}).get("decision", cfg.decisions[0])
 
 
 def authors_of(pid: str) -> str:
@@ -284,7 +304,10 @@ def nice(name: str) -> str:
 
 
 def label(pid: str, with_folder: bool = False) -> str:
-    tag = "" if decision_of(pid) == review.decisions[0] else f" · {decision_of(pid)}"
+    tag = "" if decision_of(pid) == cfg.decisions[0] else f" · {decision_of(pid)}"
+    if R2:  # the round-1 decision, unless it was the default (include)
+        r1 = saved1.get(pid, {}).get("decision", review.decisions[0])
+        tag += "" if r1 == review.decisions[0] else f" · R1: {r1}"
     folder = f"📁 {by_id[pid].folder} · " if with_folder and by_id[pid].folder else ""
     mark = f"🕓 {nice(status_of(pid))} · " if pending_of(pid) else ""  # pending papers are not in the todo list
     return f"{folder}{mark}{by_id[pid].title}{tag}"
@@ -304,16 +327,16 @@ def _rescan():
 def _save_attr(pid: str, attr: str, widget_key: str):
     a = ann_of(pid)
     a[attr] = ss[widget_key]
-    if attr == "decision" and a["decision"] not in review.reason_decisions:
+    if attr == "decision" and a["decision"] not in cfg.reason_decisions:
         a["decision_reasons"] = []
-    store.save(a, settings)
+    store.save(a, asettings)
     st.toast("Saved ✓")
 
 
 def _toggle_pending(pid: str):
     a = ann_of(pid)
     a["pending"] = not a["pending"]  # the note is kept, so it is back when marked again
-    store.save(a, settings)
+    store.save(a, asettings)
     st.toast("Marked as pending ✓" if a["pending"] else "No longer pending ✓")
 
 
@@ -335,18 +358,18 @@ def _step(slot: int, ordered: list, delta: int):
 
 
 def _link(a_id: str, b_id: str):
-    store.link(ann_of(a_id), ann_of(b_id), settings)
+    store.link(ann_of(a_id), ann_of(b_id), asettings)
     st.toast("Linked ✓")
 
 
 def _unlink(a_id: str, b_id: str):
-    store.unlink(ann_of(a_id), ann_of(b_id), settings)
+    store.unlink(ann_of(a_id), ann_of(b_id), asettings)
     st.toast("Unlinked ✓")
 
 
 def _link_selected(pid: str, widget_key: str, adding_key: str):
     if ss.get(widget_key):
-        store.link(ann_of(pid), ann_of(ss[widget_key]), settings)
+        store.link(ann_of(pid), ann_of(ss[widget_key]), asettings)
         ss[widget_key] = None  # ready for the next one
         ss[adding_key] = False  # close the pickers
         st.toast("Linked ✓")
@@ -387,6 +410,25 @@ def _open_from_overview(pid: str):
     ss.slot1, ss.view = pid, "paper"
 
 
+def _add_note():
+    """Quick-add box: saved on Enter, linked to the paper open on the left unless unticked; the box is cleared."""
+    pid = ss.get("slot1") if ss.get("note_link", True) and ss.get("view") not in ("coding", "taxonomy") else None
+    if notes.add_note(settings, ss.get("note_new", ""), pid if pid in by_id else None):
+        st.toast("Note saved ✓")
+    ss.note_new = ""
+
+
+def _save_note(note_id: int, widget_key: str, open_key: str):
+    notes.update_note(settings, note_id, ss[widget_key])
+    ss[open_key] = False
+    st.toast("Note saved ✓")
+
+
+def _delete_note(note_id: int):
+    notes.delete_note(settings, note_id)
+    st.toast("Note deleted ✓")
+
+
 def _toggle_db(db: str):
     ss.open_db = None if ss.get("open_db") == db else db
 
@@ -396,6 +438,14 @@ def _goto(pid: str, page: int | None, quote: str | None = None):
     ss.goto_counter += 1
     phrase = " ".join((quote or "").split()[:8]) or None
     ss[f"goto_{pid}"] = {"page": page, "search": phrase, "nonce": ss.goto_counter}
+    ss.wide_extraction = False  # the PDF has to be visible to show the evidence
+
+
+def _switch_round():
+    """Each round has its own statuses and decisions, so the filters start fresh."""
+    ss.status_view = (tax if ss.round == 2 else review).statuses[0]
+    ss.decision_view = None
+    ss.view = "paper"
 
 
 def render_paper_list(pids: list[str], slot: int):
@@ -416,13 +466,58 @@ def render_paper_list(pids: list[str], slot: int):
                       width="stretch", on_click=_open, args=(slot, pid), help=note or None)
 
 
+def render_notes(items: list[dict], prefix: str):
+    """Newest first: date, ✏️ edit, 🗑️ delete, the text and the linked paper (click to open it)."""
+    if not items:
+        st.caption("No notes yet.")
+        return
+    with st.container(key=f"notes_{prefix}", height=420 if len(items) > 5 else "content", border=False):
+        for n in reversed(items):
+            open_key, widget_key = f"noteedit_{prefix}_{n['id']}", f"notetext_{prefix}_{n['id']}"
+            c1, c2, c3 = st.columns([5, 1, 1], vertical_alignment="center")
+            c1.caption(n["created"].replace("T", " "))
+            c2.button("✏️", key=f"noteeditbtn_{prefix}_{n['id']}", type="tertiary", help="Edit",
+                      on_click=_toggle, args=(open_key,))
+            c3.button("🗑️", key=f"notedel_{prefix}_{n['id']}", type="tertiary", help="Delete",
+                      on_click=_delete_note, args=(n["id"],))
+            if ss.get(open_key):
+                st.text_input("Edit note", value=n["text"], key=widget_key, label_visibility="collapsed",
+                              help="Enter to save; empty deletes the note",
+                              on_change=_save_note, args=(n["id"], widget_key, open_key))
+            else:
+                st.markdown(n["text"])
+            pid = n.get("paper_id")
+            if pid in by_id:
+                st.button(f"📄 {by_id[pid].title}", key=f"notepaper_{prefix}_{n['id']}", type="tertiary",
+                          width="stretch", on_click=_open_from_overview, args=(pid,), help="Open this paper")
+            elif pid:
+                st.caption("📄 (paper no longer listed)")
+            st.divider()
+
+
 # ---------- sidebar ----------
 
 with st.sidebar:
     st.markdown("#### 📚 SLR RAG")
-    st.button("🏷️ Tags & approaches", width="stretch", type="primary" if ss.view == "coding" else "secondary",
-              on_click=_set_view, args=("paper" if ss.view == "coding" else "coding",),
-              help="Overview of all tags and approaches: counts, papers, descriptions, rename and merge")
+    st.radio("Round", [1, 2], key="round", horizontal=True, label_visibility="collapsed", on_change=_switch_round,
+             format_func={1: "Round 1", 2: "Round 2 · taxonomy"}.get,
+             help="Round 2 re-codes every paper for the taxonomy (data/new_annotations/). "
+                  "Round 1 stays as it is and is shown read only there.")
+    if R2:
+        st.button("🧬 Taxonomy", width="stretch", type="primary" if ss.view == "taxonomy" else "secondary",
+                  on_click=_set_view, args=("paper" if ss.view == "taxonomy" else "taxonomy",),
+                  help="Dimensions and their values: counts, definitions, rename/merge/move, tables, AI batch, export")
+    else:
+        st.button("🏷️ Tags & approaches", width="stretch", type="primary" if ss.view == "coding" else "secondary",
+                  on_click=_set_view, args=("paper" if ss.view == "coding" else "coding",),
+                  help="Overview of all tags and approaches: counts, papers, descriptions, rename and merge")
+    with st.expander("📝 Notes", key="notes_box"):  # fixed label: a changing label would close it
+        st.text_input("New note", key="note_new", placeholder="Write a thought, press Enter",
+                      label_visibility="collapsed", on_change=_add_note)
+        st.checkbox("Link to the open paper", key="note_link", value=True,
+                    help="Unticked (or in the Tags & approaches overview), the note is not linked to a paper")
+        st.caption(f"{len(all_notes)} note(s) · `data/notes.json`")
+        render_notes(all_notes, "side")
 
     with st.expander("⚙️ Models & tools"):
         model_names = list(settings.chat_models)
@@ -448,12 +543,17 @@ with st.sidebar:
             except Exception as e:
                 bar.empty()
                 st.error(f"Indexing failed: {e}")
-        if scope:
+        if R2:
+            csv = taxonomy.export_table(papers, settings, review, tax).to_csv(index=False).encode("utf-8-sig")
+            st.download_button("⬇️ Export round 2 (CSV)", csv, "slr_round2_export.csv", "text/csv", width="stretch",
+                               help="Round-1 decision/approaches/tags, round-2 decision, one column per dimension, "
+                                    "new extraction fields")
+        if scope and not R2:
             table = screening.export(records, scope, papers, settings, review)
             st.download_button("⬇️ Export CSV", table.to_csv(index=False).encode("utf-8-sig"),
                                "slr_extraction_export.csv", "text/csv", width="stretch",
                                help="All rows of your screening CSVs plus the review and extraction columns")
-        elif papers:
+        elif papers and not R2:
             csv = store.export_table(papers, settings, review).to_csv(index=False).encode("utf-8-sig")
             st.download_button("⬇️ Export CSV", csv, "slr_export.csv", "text/csv", width="stretch")
         if scope:
@@ -490,19 +590,19 @@ with st.sidebar:
         if status == PENDING:
             return pending_of(pid)
         # pending papers are set aside: they leave todo until unmarked, but stay in the other statuses
-        return status_of(pid) == status and not (status == review.statuses[0] and pending_of(pid))
+        return status_of(pid) == status and not (status == cfg.statuses[0] and pending_of(pid))
 
     def decision_ok(pid: str, decision) -> bool:
         return decision is None or decision_of(pid) == decision
 
-    ss.setdefault("status_view", review.statuses[0])
-    status_names = {ALL: "All", **{s: nice(s) for s in review.statuses}, PENDING: "Pending"}
+    ss.setdefault("status_view", cfg.statuses[0])
+    status_names = {ALL: "All", **{s: nice(s) for s in cfg.statuses}, PENDING: "Pending"}
     status_names = {s: f"{n} · {sum(status_ok(p, s) and decision_ok(p, ss.get('decision_view')) for p in in_db)}"
                     for s, n in status_names.items()}
     view = st.segmented_control("Status", list(status_names), format_func=status_names.get, key="status_view",
                                 label_visibility="collapsed")
     decision_names = {d: f"{nice(d)} · {sum(status_ok(p, view) and decision_ok(p, d) for p in in_db)}"
-                      for d in review.decisions}
+                      for d in cfg.decisions}
     decision = st.segmented_control("Decision", list(decision_names), format_func=decision_names.get,
                                     key="decision_view", label_visibility="collapsed")
     query = st.text_input("Search", key="list_query", placeholder="🔎 Search",
@@ -606,36 +706,270 @@ def render_pdf(slot: int, pid: str, height: int):
 
 def render_decision(slot: int, pid: str, ann: dict):
     with st.container(key=f"decisionbox_{slot}"):
+        if R2:
+            render_round1_decision(slot, pid, ann)
         c1, c2 = st.columns(2)
-        statuses = with_current(review.statuses, ann["status"])
-        c1.selectbox("Status", statuses, index=statuses.index(ann["status"]), key=f"status_{slot}_{pid}",
-                     on_change=_save_attr, args=(pid, "status", f"status_{slot}_{pid}"))
-        decisions = with_current(review.decisions, ann["decision"])
-        c2.selectbox("Decision", decisions, index=decisions.index(ann["decision"]), key=f"decision_{slot}_{pid}",
-                     on_change=_save_attr, args=(pid, "decision", f"decision_{slot}_{pid}"))
+        statuses = with_current(cfg.statuses, ann["status"])
+        c1.selectbox("Status", statuses, index=statuses.index(ann["status"]), key=f"status_{RK}{slot}_{pid}",
+                     on_change=_save_attr, args=(pid, "status", f"status_{RK}{slot}_{pid}"))
+        decisions = with_current(cfg.decisions, ann["decision"])
+        c2.selectbox("Decision", decisions, index=decisions.index(ann["decision"]), key=f"decision_{RK}{slot}_{pid}",
+                     on_change=_save_attr, args=(pid, "decision", f"decision_{RK}{slot}_{pid}"))
         # exclude and unsure (e.g. maybe) ask for reasons from the same list; their order is kept.
         # The box always shows what is on disk, so its state is set before it is drawn.
-        asks_reason = ann["decision"] in review.reason_decisions
-        reasons_key = f"reasons_{slot}_{pid}"
+        asks_reason = ann["decision"] in cfg.reason_decisions
+        reasons_key = f"reasons_{RK}{slot}_{pid}"
         ss[reasons_key] = ann["decision_reasons"]
         st.multiselect(
-            "Unsure reasons" if ann["decision"] == review.unsure_decision else "Exclusion reasons",
-            [*review.exclusion_reasons, *(r for r in ann["decision_reasons"] if r not in review.exclusion_reasons)],
+            "Unsure reasons" if cfg.unsure_decision and ann["decision"] == cfg.unsure_decision else "Exclusion reasons",
+            [*cfg.exclusion_reasons, *(r for r in ann["decision_reasons"] if r not in cfg.exclusion_reasons)],
             key=reasons_key, disabled=not asks_reason, on_change=_save_attr, args=(pid, "decision_reasons", reasons_key),
             placeholder="Choose in order of importance" if asks_reason else
-            "Set the decision to " + " or ".join(f"'{d}'" for d in review.reason_decisions) + " to choose reasons",
+            "Set the decision to " + " or ".join(f"'{d}'" for d in cfg.reason_decisions) + " to choose reasons",
             help="Kept in the order you choose them (first = main reason). "
                  "To move a reason to the end, remove it (×) and choose it again.")
-        st.text_input("Decision note", value=ann.get("decision_note", ""), key=f"xnote_{slot}_{pid}",
+        st.text_input("Decision note", value=ann.get("decision_note", ""), key=f"xnote_{RK}{slot}_{pid}",
                       placeholder="Details about the decision",
-                      on_change=_save_attr, args=(pid, "decision_note", f"xnote_{slot}_{pid}"))
+                      on_change=_save_attr, args=(pid, "decision_note", f"xnote_{RK}{slot}_{pid}"))
         if ann["pending"]:
-            st.text_input("🕓 Pending note", value=ann.get("pending_note", ""), key=f"pnote_{slot}_{pid}",
+            st.text_input("🕓 Pending note", value=ann.get("pending_note", ""), key=f"pnote_{RK}{slot}_{pid}",
                           placeholder="Why it's pending / what's left",
-                          on_change=_save_attr, args=(pid, "pending_note", f"pnote_{slot}_{pid}"))
-        render_coding(slot, pid, ann)
+                          on_change=_save_attr, args=(pid, "pending_note", f"pnote_{RK}{slot}_{pid}"))
+        if R2:
+            render_round1_coding(pid)
+        else:
+            render_coding(slot, pid, ann)
         render_links(slot, pid, ann)
         render_relation_note(slot, pid, ann)
+
+
+# ---------- round 2 ----------
+
+def ai_context(pid: str, with_new: bool = False) -> str:
+    """Round-1 coding (and the saved round-2 extraction) of a paper, given to the AI as hints."""
+    return assist.context_text(old_ann(pid), review, ann_of(pid) if with_new else None, tax, approaches)
+
+
+def _accept_decision(pid: str):
+    a = ann_of(pid)
+    s = a.get("ai_decision") or {}
+    if s.get("decision") in tax.decisions:
+        a["decision"] = s["decision"]
+        a["decision_reasons"] = s.get("reasons", []) if a["decision"] in tax.reason_decisions else []
+        if not a.get("decision_note") and s.get("rationale"):
+            a["decision_note"] = s["rationale"]
+        store.save(a, asettings)
+        st.toast("Decision saved ✓")
+
+
+def render_round1_decision(slot: int, pid: str, ann: dict):
+    """Round-1 decision (read only) and the AI's round-2 decision suggestion with Accept."""
+    old = old_ann(pid)
+    reasons = "; ".join(old.get("decision_reasons", []))
+    note = old.get("decision_note", "")
+    c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
+    c1.caption(f"**Round 1:** {old['decision']}" + (f" · {reasons}" if reasons else "") + (f" · _{note}_" if note else ""))
+    if c2.button("✨ Suggest decision", key=f"aidec_{slot}_{pid}", width="stretch",
+                 help="The AI reads the paper (and your round-1 coding) and proposes a decision. Nothing changes "
+                      "until you click Accept."):
+        with st.spinner("Reading the paper…"):
+            try:
+                result = assist.suggest_decision(by_id[pid], settings, tax, ai_context(pid), ss.chat_model_name)
+            except Exception as e:
+                st.error(f"AI decision failed: {e}")
+                result = None
+        if result is not None:
+            a = ann_of(pid)
+            a["ai_decision"], a["ai_model"] = result, ss.chat_model_name
+            store.save(a, asettings)
+            st.rerun()
+    s = ann.get("ai_decision") or {}
+    if s.get("decision"):
+        c1, c2, c3 = st.columns([3, 0.9, 0.5], vertical_alignment="center")
+        reasons = "; ".join(s.get("reasons") or [])
+        c1.caption(f"✨ **AI: {s['decision']}**" + (f" · {reasons}" if reasons else "") +
+                   (f" — {s['rationale']}" if s.get("rationale") else ""))
+        same = s["decision"] == ann["decision"] and (s.get("reasons") or []) == ann["decision_reasons"]
+        c2.button("Accept", key=f"aidecok_{slot}_{pid}", width="stretch", disabled=same, on_click=_accept_decision,
+                  args=(pid,), help="Use the AI decision and reasons (and its rationale as note if you have none)")
+        if s.get("page"):
+            c3.button(f"p.{s['page']}", key=f"aidecpg_{slot}_{pid}", type="tertiary", on_click=_goto,
+                      args=(pid, s["page"], s.get("evidence")), help=f"“{s.get('evidence') or ''}”")
+
+
+def render_round1_coding(pid: str):
+    """Round-1 tags, approaches and notes, read only."""
+    old = old_ann(pid)
+    by_number = {a["number"]: a for a in approaches}
+    if old.get("approaches"):
+        st.caption("**R1 approaches:** " + " · ".join(
+            coding.approach_label(by_number[n]) if n in by_number else str(n) for n in old["approaches"]),
+            help="\n\n".join(f"{coding.approach_label(by_number[n])}: {by_number[n]['description']}"
+                             for n in old["approaches"] if n in by_number and by_number[n]["description"]) or None)
+    if old.get("tags"):
+        st.caption("**R1 tags:** " + " · ".join(old["tags"]))
+    for n in (n for n in all_notes if n.get("paper_id") == pid):
+        st.caption(f"📝 {n['text']}")
+
+
+def _value_text(v) -> str:
+    if isinstance(v, list):
+        return "; ".join(map(str, v))
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    return str(v)
+
+
+def render_old_extraction(slot: int, pid: str):
+    """Round-1 extraction, read only, in its sections; evidence of the AI fill jumps to the page."""
+    old = old_ann(pid)
+    values, suggestions = old.get("fields") or {}, old.get("ai_suggestions") or {}
+    sections: dict[str, list[FieldDef]] = {}
+    for f in review.fields:
+        sections.setdefault(f.section, []).append(f)
+    st.markdown("**Round 1 (read only)**")
+    for title, fields in sections.items():
+        filled = [f for f in fields if values.get(f.name) not in (None, "", [])]
+        with st.expander(f"**{title}** · {len(filled)}/{len(fields)}") if title else st.container():
+            if not filled:
+                st.caption("Nothing filled.")
+            for f in filled:
+                spec = values.get(f.specify_name) if f.specify else None
+                st.markdown(f"<small><b>{html.escape(f.label)}</b></small>", unsafe_allow_html=True)
+                st.markdown(_value_text(values[f.name]) + (f" ({spec})" if spec else ""))
+                s = suggestions.get(f.name) or {}
+                if s.get("page"):
+                    st.button(f"p. {s['page']}", key=f"oldgo_{slot}_{pid}_{f.name}", type="tertiary",
+                              on_click=_goto, args=(pid, s["page"], s.get("evidence")),
+                              help=f"AI evidence: “{s.get('evidence') or ''}”")
+
+
+def _save_dim(pid: str, name: str, widget_key: str):
+    dim = tax.dimension(name)
+    a = ann_of(pid)
+    values = taxonomy.clean_values(ss[widget_key], taxonomy.vocabulary(store.load_all(asettings), dim), dim.multi)
+    a["dims"] = {k: v for k, v in ({**a["dims"], name: values}).items() if v}
+    store.save(a, asettings)
+    st.toast("Saved ✓")
+
+
+def _use_ai_dims(pid: str, names: list[str]):
+    """Take the AI values for these dimensions (replacing yours there)."""
+    a = ann_of(pid)
+    vocab_saved = store.load_all(asettings)
+    for name in names:
+        dim, s = tax.dimension(name), (a.get("ai_dims") or {}).get(name) or {}
+        if dim and s.get("values"):
+            a["dims"][name] = taxonomy.clean_values(s["values"], taxonomy.vocabulary(vocab_saved, dim), dim.multi)
+    store.save(a, asettings)
+    st.toast("Saved ✓")
+
+
+def _add_dimension(prefix: str):
+    label = (ss.get(f"{prefix}_label") or "").strip()
+    if not label:
+        return
+    dim = taxonomy.add_dimension(taxonomy_paths()[1], tax, label, ss.get(f"{prefix}_question") or "",
+                                 ss.get(f"{prefix}_kind") or "taxonomy", bool(ss.get(f"{prefix}_multi")))
+    st.toast(f"Dimension “{dim.label}” added to config/dimensions.yaml ✓")
+
+
+def render_add_dimension(prefix: str):
+    with st.popover("+ Dimension", width="stretch", help="A new dimension for all papers (config/dimensions.yaml)"):
+        with st.form(f"{prefix}_form", border=False, clear_on_submit=True):
+            st.text_input("Label", key=f"{prefix}_label", placeholder="e.g. D8 Simulation horizon")
+            st.text_area("Question", key=f"{prefix}_question", height=68,
+                         placeholder="What does this dimension answer? (help text and AI instruction)")
+            c1, c2 = st.columns(2, vertical_alignment="bottom")
+            c1.selectbox("Kind", KINDS, index=1, key=f"{prefix}_kind",
+                         help="hierarchy = a level of the taxonomy tree (one value, added below the last level); "
+                              "taxonomy = facet or profile; flexible = free column (tools, formalisms, ...)")
+            c2.checkbox("Several values per paper", key=f"{prefix}_multi")
+            st.form_submit_button("Add dimension", type="primary", on_click=_add_dimension, args=(prefix,))
+
+
+def run_dimension_ai(pid: str, names: list[str] | None = None) -> bool:
+    """Ask the AI for values of these dimensions (all if None) and keep them as suggestions on the paper."""
+    pool = store.load_all(asettings)
+    vocab = {d.name: taxonomy.vocabulary(pool, d) for d in tax.dimensions}
+    mine = ann_of(pid).get("dims") or {}
+    result = assist.suggest_dimensions(by_id[pid], settings, tax, vocab, taxonomy.load_definitions(settings),
+                                       ai_context(pid, with_new=True), names, ss.chat_model_name,
+                                       cell={d.name: mine.get(d.name, []) for d in tax.hierarchy})
+    a = ann_of(pid)
+    a["ai_dims"] = {**(a.get("ai_dims") or {}), **result}
+    a["ai_model"] = ss.chat_model_name
+    store.save(a, asettings)
+    return bool(result)
+
+
+DIMENSION_GROUPS = (("hierarchy", "Hierarchy (one value per level)"), ("taxonomy", "Facets and profiles"),
+                    ("flexible", "Further characteristics"))
+KINDS = ["hierarchy", "taxonomy", "flexible"]
+
+
+def render_dimensions(slot: int, pid: str, ann: dict):
+    """One tag box per dimension (values grow as tags), the AI's suggestion under each, + Dimension."""
+    if not tax.dimensions:
+        st.info("No dimensions yet. Add one with **+ Dimension** or in `config/dimensions.yaml`.")
+    pool = {p: a for p, a in saved.items()}
+    definitions = taxonomy.load_definitions(settings)
+    ai = ann.get("ai_dims") or {}
+    c1, c2, c3 = st.columns([1.3, 1.3, 1], vertical_alignment="center")
+    if c1.button("✨ Suggest with AI", key=f"aidims_{slot}_{pid}", type="primary", width="stretch",
+                 disabled=not tax.dimensions,
+                 help="The AI reads the paper, your round-1 coding and the saved new extraction, and proposes values "
+                      "(preferring existing ones). They are shown under each box; nothing changes until you use them."):
+        with st.spinner("Reading the paper and classifying…"):
+            try:
+                run_dimension_ai(pid)
+            except Exception as e:
+                st.error(f"AI suggestion failed: {e}")
+            else:
+                st.rerun()
+    with_values = [n for n, s in ai.items() if s.get("values") and tax.dimension(n)]
+    c2.button("Use all AI values", key=f"aidimsall_{slot}_{pid}", width="stretch", disabled=not with_values,
+              on_click=_use_ai_dims, args=(pid, with_values), help="Replace your values by the AI's where it has some")
+    with c3:
+        render_add_dimension(f"newdim_{slot}_{pid}")
+    empty = taxonomy.empty_dimensions(ann, tax)
+    if ann["status"] == tax.done_status and empty:
+        st.warning("Done, but empty: " + ", ".join(d.label for d in empty))
+    label = taxonomy.cell_label(ann, tax)
+    for kind, title in DIMENSION_GROUPS:
+        dims = [d for d in tax.dimensions if d.kind == kind]
+        if dims:
+            st.markdown(f"**{title}**")
+        if kind == "hierarchy" and dims:
+            st.caption(f"Cell: **{label}**" if label else "Cell: choose one value per level, from top to bottom.")
+        skipped = [d for d in dims if not taxonomy.applicable(d, ann, tax) and not (ann.get("dims") or {}).get(d.name)]
+        if skipped:
+            st.caption("Not applicable in this cell: " + ", ".join(d.label for d in skipped))
+        for d in dims:
+            if d in skipped:
+                continue
+            key = f"dim_{slot}_{pid}_{d.name}"
+            mine = (ann.get("dims") or {}).get(d.name, [])
+            ss[key] = mine  # from disk (the overview can rename values)
+            st.multiselect(d.label, sorted({*taxonomy.vocabulary(pool, d), *mine}, key=str.casefold), key=key,
+                           accept_new_options=True, max_selections=None if d.multi else 1,
+                           placeholder="Choose or type a new value" + ("" if d.multi else " (one)"),
+                           help=d.question or None, on_change=_save_dim, args=(pid, d.name, key))
+            defs = [f"**{v}**: {definitions[d.name][v]}" for v in mine if definitions.get(d.name, {}).get(v)]
+            if defs:
+                st.caption(" · ".join(defs))
+            s = ai.get(d.name)
+            if s is not None:
+                shown = ", ".join(f"{v} 🆕" if v in (s.get("new") or []) else v for v in s.get("values") or []) or "—"
+                cc = st.columns([5, 0.9, 0.6], vertical_alignment="center")
+                cc[0].caption(f"✨ AI: **{shown}**" + (f" — {s['reason']}" if s.get("reason") else ""))
+                cc[1].button("Use", key=f"aidimuse_{slot}_{pid}_{d.name}", type="tertiary",
+                             disabled=not s.get("values") or s["values"] == mine,
+                             on_click=_use_ai_dims, args=(pid, [d.name]))
+                if s.get("page"):
+                    cc[2].button(f"p.{s['page']}", key=f"aidimpg_{slot}_{pid}_{d.name}", type="tertiary",
+                                 on_click=_goto, args=(pid, s["page"], s.get("evidence")),
+                                 help=f"“{s.get('evidence') or ''}”")
 
 
 def render_coding(slot: int, pid: str, ann: dict):
@@ -659,18 +993,20 @@ def render_coding(slot: int, pid: str, ann: dict):
     for a in mine:
         if a["description"]:
             st.caption(f"**{coding.approach_label(a)}**: {a['description']}")
+    for n in (n for n in all_notes if n.get("paper_id") == pid):
+        st.caption(f"📝 {n['text']}")
 
 
 def render_relation_note(slot: int, pid: str, ann: dict):
     """The note is shown as text; the box to write it only opens with "Add / Edit relation note"."""
-    open_key, widget_key = f"editnote_{slot}_{pid}", f"rel_note_{slot}_{pid}"
+    open_key, widget_key = f"editnote_{RK}{slot}_{pid}", f"rel_note_{RK}{slot}_{pid}"
     note = ann.get("relation_note", "")
     editing = ss.get(open_key, False)
     with st.container(key=f"relnote_{slot}"):
         c1, c2 = st.columns([1.2, 1], vertical_alignment="center")
         c1.caption("**Relation note**")
         c2.button("Cancel" if editing else ("Edit relation note" if note else "Add relation note"),
-                  key=f"notebtn_{slot}_{pid}", type="tertiary", width="stretch",
+                  key=f"notebtn_{RK}{slot}_{pid}", type="tertiary", width="stretch",
                   icon=":material/close:" if editing else (":material/edit:" if note else ":material/add:"),
                   on_click=_toggle, args=(open_key,))
         if editing:
@@ -721,31 +1057,83 @@ def render_links(slot: int, pid: str, ann: dict):
                         args=(pid, lid), help="Unlink", type="tertiary")
 
 
+def _extracted(pid: str) -> dict:
+    """A paper's filled extraction values: the saved ones, overlaid with its unsaved AI or copied values.
+    A specify box goes along with its field even when empty, so it never ends up next to another answer."""
+    values = ann_of(pid)["fields"] | ss.get(f"draft{RK}_{pid}", {})
+    out = {}
+    for f in cfg.fields:
+        filled = values.get(f.name) not in (None, "", [])
+        if filled:
+            out[f.name] = values[f.name]
+        if f.specify and (filled or values.get(f.specify_name)):
+            out[f.specify_name] = values.get(f.specify_name)
+    return out
+
+
+def _copy_extraction(src: str, dst: str):
+    """Put src's values into dst's form as unsaved values (Save stores them, Discard drops them).
+    Tags and approaches have no unsaved state: src's are added to dst's and saved right away."""
+    values = _extracted(src)
+    if values:
+        ss[f"draft{RK}_{dst}"] = ss.get(f"draft{RK}_{dst}", {}) | values
+        ss[f"ver{RK}_{dst}"] = ss.get(f"ver{RK}_{dst}", 0) + 1  # new widget keys, so widgets pick up the values
+    if R2:  # round-1 tags and approaches are not copied in round 2
+        return
+    a, b = ann_of(src), ann_of(dst)
+    merged = {k: list(dict.fromkeys([*b[k], *a[k]])) for k in ("tags", "approaches")}
+    if any(merged[k] != b[k] for k in merged):
+        store.save(b | merged, settings)
+        st.toast("Tags and approaches saved ✓")
+
+
 def render_extraction(slot: int, pid: str, ann: dict):
-    if not review.fields:
-        st.info("No fields defined. Add them under `fields:` in `config/review.yaml`.")
+    """The extraction form of the current round (round 2: the new fields of config/taxonomy.yaml)."""
+    if not cfg.fields:
+        st.info("No fields defined. Add them under `sections:` in `config/" + ("taxonomy" if R2 else "review") + ".yaml`.")
         return
     paper = by_id[pid]
     # Fill with AI results stay in memory (draft = field values, pending = values + quotes + pages)
     # until Save stores them with the fields; Discard drops them.
-    draft_key, ver_key, pending_key = f"draft_{pid}", f"ver_{pid}", f"ai_pending_{pid}"
+    draft_key, ver_key, pending_key = f"draft{RK}_{pid}", f"ver{RK}_{pid}", f"ai_pending{RK}_{pid}"
+    section_titles = list(dict.fromkeys(f.section for f in cfg.fields if f.section))
 
     draft = ss.get(draft_key, {})
-    c1, c2 = st.columns([1, 2], vertical_alignment="center")
+    c1, c2 = st.columns(2, vertical_alignment="center")
+    if ss.compare:
+        src, side = (current_paper(2), "right") if slot == 1 else (current_paper(1), "left")
+        src_ann = ann_of(src)
+        c2.button(f"Copy from {side} paper", key=f"copyfrom_{slot}_{pid}", width="stretch",
+                  icon=":material/content_copy:", on_click=_copy_extraction, args=(src, pid),
+                  disabled=src == pid or not (_extracted(src) or src_ann["tags"] or src_ann["approaches"]),
+                  help=f"Fill this form with all extraction values of the {side} paper (save edits there first). "
+                       "They replace the values here, also unsaved edits; fields that are empty in the "
+                       f"{side} paper stay as they are. The form is only saved when you click Save; the tags and approaches "
+                       "are added to this paper's and saved right away.")
     if draft:
-        c2.caption("AI values are filled in below. Check them, then click **Save**.")
-    if c1.button("✨ Fill with AI", key=f"ai_{slot}_{pid}", type="primary", width="stretch",
-                 help="Read the paper and pre-fill every field. Nothing is saved until you click Save."):
+        st.caption("Unsaved AI or copied values are filled in below. Check them, then click **Save**.")
+    part = None
+    if len(section_titles) > 1:
+        part = c2.selectbox("Fill", [None, *section_titles], key=f"aipart{RK}_{slot}_{pid}",
+                            format_func=lambda t: "All sections" if t is None else t, label_visibility="collapsed",
+                            help="Fill with AI: every field, or only one section (the other fields stay as they are)")
+    if c1.button("✨ Fill with AI", key=f"ai{RK}_{slot}_{pid}", type="primary", width="stretch",
+                 help="Read the paper and pre-fill the fields" + (" (your round-1 coding is given as hints)" if R2 else "")
+                      + ". Nothing is saved until you click Save."):
+        fields = [f for f in cfg.fields if part is None or f.section == part]
         with st.spinner("Reading the paper and extracting fields…"):
             try:
-                result = extraction.suggest(paper, settings, review, model=ss.chat_model_name)
+                result = extraction.suggest(paper, settings, cfg, model=ss.chat_model_name, fields=fields,
+                                            context=ai_context(pid) if R2 else "")
             except Exception as e:
                 st.error(f"AI extraction failed: {e}")
                 result = None
         if result is not None:
-            ss[pending_key] = {"suggestions": result, "model": ss.chat_model_name}
-            draft = {name: r["value"] for name, r in result.items() if r and r.get("value") not in (None, [])}
-            draft |= {f"{name}_specify": r["specify"] for name, r in result.items() if r and r.get("specify")}
+            old_pending = (ss.get(pending_key) or {}).get("suggestions", {}) if part else {}
+            ss[pending_key] = {"suggestions": old_pending | result, "model": ss.chat_model_name}
+            new = {name: r["value"] for name, r in result.items() if r and r.get("value") not in (None, [])}
+            new |= {f"{name}_specify": r["specify"] for name, r in result.items() if r and r.get("specify")}
+            draft = (draft | new) if part else new
             ss[draft_key] = draft
             ss[ver_key] = ss.get(ver_key, 0) + 1  # new widget keys, so widgets pick up the AI values
             st.rerun()
@@ -758,10 +1146,10 @@ def render_extraction(slot: int, pid: str, ann: dict):
         return draft.get(name, ann["fields"].get(name))
 
     sections: dict[str, list[FieldDef]] = {}
-    for f in review.fields:
+    for f in cfg.fields:
         sections.setdefault(f.section, []).append(f)
 
-    with st.form(f"form_{slot}_{pid}_{ver}", border=False):
+    with st.form(f"form{RK}_{slot}_{pid}_{ver}", border=False):
         values = {}
         for title, fields in sections.items():
             filled = sum(current(f.name) not in (None, "", []) for f in fields)
@@ -769,7 +1157,7 @@ def render_extraction(slot: int, pid: str, ann: dict):
             with box:
                 row = []  # short fields go two per row; long text, multi-select and "specify" get a full row
                 for f in fields:
-                    key = f"fld_{slot}_{pid}_{ver}_{f.name}"
+                    key = f"fld{RK}_{slot}_{pid}_{ver}_{f.name}"
                     if f.specify:
                         c_main, c_spec = st.columns([3, 2], vertical_alignment="bottom")
                         with c_main:
@@ -793,7 +1181,7 @@ def render_extraction(slot: int, pid: str, ann: dict):
         a["fields"].update(values)
         if pending:
             a["ai_suggestions"], a["ai_model"] = pending["suggestions"], pending["model"]
-        store.save(a, settings)
+        store.save(a, asettings)
         ss.pop(draft_key, None)
         ss.pop(pending_key, None)
         st.toast("Saved ✓")
@@ -804,12 +1192,12 @@ def render_extraction(slot: int, pid: str, ann: dict):
         ss[ver_key] = ver + 1
         st.rerun()
 
-    evidence = [(f, suggestions[f.name]) for f in review.fields
+    evidence = [(f, suggestions[f.name]) for f in cfg.fields
                 if (suggestions.get(f.name) or {}).get("page")]
     if evidence:
         with st.expander("🔍 Show evidence in the PDF"):
             for f, s in evidence:
-                st.button(f"p. {s['page']} · {f.label}", key=f"goto_{slot}_{pid}_{f.name}",
+                st.button(f"p. {s['page']} · {f.label}", key=f"goto{RK}_{slot}_{pid}_{f.name}",
                           on_click=_goto, args=(pid, s["page"], s.get("evidence")),
                           help=f"“{s.get('evidence') or ''}” (click to jump there and highlight it)")
 
@@ -930,9 +1318,28 @@ def render_review(slot: int, pid: str, chat_height: int):
     ann = ann_of(pid)
     with st.container(key=f"reviewpanel_{slot}"):
         render_decision(slot, pid, ann)
-        t1, t2, t3, t4 = st.tabs(["📝 Extraction", "💬 Chat", "🔗 Related papers", "👤 Authors"])
+        if R2:
+            t1, t5, t2, t3, t4 = st.tabs(["📝 Extraction (old | new)", "🧬 Dimensions", "💬 Chat",
+                                          "🔗 Related papers", "👤 Authors"])
+            with t5:
+                render_dimensions(slot, pid, ann)
+        else:
+            t1, t2, t3, t4 = st.tabs(["📝 Extraction", "💬 Chat", "🔗 Related papers", "👤 Authors"])
         with t1:
-            render_extraction(slot, pid, ann)
+            if R2:
+                if not ss.compare:
+                    st.toggle("Wide extraction (hide the PDF)", key="wide_extraction",
+                              help="Old and new extraction get the full width. Evidence links show the PDF again.")
+                old_col, new_col = st.columns(2)
+                with old_col:
+                    with st.container(key=f"oldext_{slot}", height=chat_height + 140):
+                        render_old_extraction(slot, pid)
+                with new_col:
+                    with st.container(key=f"newext_{slot}", height=chat_height + 140):
+                        st.markdown("**Round 2 (new fields)**")
+                        render_extraction(slot, pid, ann)
+            else:
+                render_extraction(slot, pid, ann)
         with t2:
             render_chat(slot, pid, ann, chat_height)
         with t3:
@@ -962,9 +1369,9 @@ def render_paper_rows(pids: list[str], key: str):
             c1.button(by_id[pid].title, key=f"ov_{key}_{pid}", type="tertiary", width="stretch",
                       on_click=_open_from_overview, args=(pid,))
             c2.caption(store.file_stem(by_id[pid].filename))
-            decision_key = f"ov_decision_{key}_{pid}"
+            decision_key = f"ov_decision_{RK}{key}_{pid}"
             ss[decision_key] = decision_of(pid)  # from disk, so a change on the paper's panel shows here too
-            c3.selectbox("Decision", with_current(review.decisions, decision_of(pid)), key=decision_key,
+            c3.selectbox("Decision", with_current(cfg.decisions, decision_of(pid)), key=decision_key,
                          label_visibility="collapsed", on_change=_save_attr, args=(pid, "decision", decision_key))
 
 
@@ -1118,21 +1525,261 @@ def render_coding_overview():
     c1, c2 = st.columns([4, 1], vertical_alignment="center")
     c1.markdown("### 🏷️ Tags & approaches")
     c2.button("← Back to paper", on_click=_set_view, args=("paper",), width="stretch")
-    kind = st.segmented_control("Show", ["Approaches", "Tags"], default="Approaches", key="coding_kind",
+    kind = st.segmented_control("Show", ["Approaches", "Tags", "Notes"], default="Approaches", key="coding_kind",
                                 label_visibility="collapsed")
     coded = {pid: saved[pid] for pid in by_id if pid in saved}
     active = [pid for pid in by_id if decision_of(pid) != review.exclude_decision]
     if kind == "Tags":
         render_tags_overview(coded, active)
+    elif kind == "Notes":
+        render_notes(all_notes, "overview")
     else:
         render_approaches_overview(coded, active)
+
+
+# ---------- taxonomy overview (round 2) ----------
+
+def _edit_definitions(editor_key: str, name: str, values: list[str]):
+    for row, change in ss[editor_key]["edited_rows"].items():
+        if "Definition" in change:
+            taxonomy.set_definition(settings, name, values[int(row)], change["Definition"] or "")
+    ss.def_editor_version = ss.get("def_editor_version", 0) + 1
+    st.toast("Saved ✓")
+
+
+def _rename_value(name: str, old_key: str, new_key: str):
+    old, new = ss.get(old_key), (ss.get(new_key) or "").strip()
+    if old and new:
+        n = taxonomy.rename_value(asettings, name, old, new)
+        ss[old_key], ss[new_key] = None, ""
+        st.toast(f"Changed on {n} paper(s) ✓")
+
+
+def _move_value(name: str, value_key: str, dst_key: str):
+    if ss.get(value_key) and ss.get(dst_key):
+        n = taxonomy.move_value(asettings, name, ss[value_key], ss[dst_key])
+        ss[value_key] = ss[dst_key] = None
+        st.toast(f"Moved on {n} paper(s) ✓")
+
+
+def _remove_value(name: str, value_key: str, confirm_key: str):
+    if ss.get(value_key) and ss.get(confirm_key):
+        n = taxonomy.remove_value(asettings, name, ss[value_key])
+        ss[value_key], ss[confirm_key] = None, False
+        st.toast(f"Removed from {n} paper(s) ✓")
+
+
+def _save_dimension_settings(name: str, prefix: str):
+    taxonomy.update_dimension(taxonomy_paths()[1], tax, name, label=ss[f"{prefix}_label"].strip() or name,
+                              question=ss[f"{prefix}_question"].strip(), kind=ss[f"{prefix}_kind"],
+                              multi=ss[f"{prefix}_multi"])
+    st.toast("Saved to config/dimensions.yaml ✓")
+
+
+def render_dimension_overview(coded: dict[str, dict]):
+    if not tax.dimensions:
+        st.info("No dimensions yet.")
+        render_add_dimension("ovnewdim")
+        return
+    labels = {d.name: d.label for d in tax.dimensions}
+    c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+    name = c1.selectbox("Dimension", list(labels), format_func=labels.get, key="tx_dim")
+    with c2:
+        render_add_dimension("ovnewdim")
+    dim = tax.dimension(name)
+    st.caption(f"{dim.question or 'No question yet.'} · {dim.kind} · "
+               f"{'several values' if dim.multi else 'one value'} per paper · key `{dim.name}`")
+    with st.expander("Edit this dimension"):
+        prefix = f"txedit_{name}"
+        st.text_input("Label", value=dim.label, key=f"{prefix}_label")
+        st.text_area("Question", value=dim.question, key=f"{prefix}_question", height=68)
+        c1, c2 = st.columns(2, vertical_alignment="bottom")
+        c1.selectbox("Kind", KINDS, index=KINDS.index(dim.kind), key=f"{prefix}_kind")
+        c2.checkbox("Several values per paper", value=dim.multi, key=f"{prefix}_multi")
+        st.button("Save dimension", key=f"{prefix}_go", on_click=_save_dimension_settings, args=(name, prefix))
+    counts = taxonomy.counts(coded, name)
+    values = taxonomy.vocabulary(coded, dim)
+    definitions = taxonomy.load_definitions(settings).get(name, {})
+    editor_key = f"def_editor_{name}_{ss.get('def_editor_version', 0)}"
+    st.data_editor(pd.DataFrame({"Value": values, "Papers": [counts[v] for v in values],
+                                 "Definition": [definitions.get(v, "") for v in values]}),
+                   key=editor_key, hide_index=True, width="stretch", num_rows="fixed", disabled=["Value", "Papers"],
+                   column_config={"Value": st.column_config.TextColumn(width=220),
+                                  "Papers": st.column_config.NumberColumn(width=60),
+                                  "Definition": st.column_config.TextColumn(width=700)},
+                   on_change=_edit_definitions, args=(editor_key, name, values))
+    st.caption("Double-click a definition to edit it (used in the AI prompt and the exported taxonomy). "
+               "Counts: papers not excluded in round 2.")
+    left, right = st.columns([1.4, 1])
+    with left:
+        value = st.selectbox("Papers with value", values, index=None, key=f"tx_val_{name}", placeholder="Choose a value")
+        if value:
+            render_paper_rows([pid for pid, a in coded.items() if value in (a.get("dims") or {}).get(name, [])],
+                              f"txval_{name}")
+    with right:
+        used = sorted(counts, key=str.casefold)
+        with st.expander("Rename or merge a value"):
+            st.selectbox("Value", used, index=None, key=f"tx_ren_old_{name}", placeholder="Choose a value")
+            st.text_input("New name", key=f"tx_ren_new_{name}", placeholder="Type an existing value to merge")
+            st.button("Rename / merge", key=f"tx_ren_go_{name}", on_click=_rename_value,
+                      args=(name, f"tx_ren_old_{name}", f"tx_ren_new_{name}"))
+        with st.expander("Move a value to another dimension"):
+            st.selectbox("Value", used, index=None, key=f"tx_mv_val_{name}", placeholder="Choose a value")
+            st.selectbox("To", [d for d in labels if d != name], index=None, format_func=labels.get,
+                         key=f"tx_mv_dst_{name}", placeholder="Dimension")
+            st.button("Move", key=f"tx_mv_go_{name}", on_click=_move_value,
+                      args=(name, f"tx_mv_val_{name}", f"tx_mv_dst_{name}"))
+        with st.expander("Remove a value from all papers"):
+            st.selectbox("Value", used, index=None, key=f"tx_rm_val_{name}", placeholder="Choose a value")
+            st.checkbox("Yes, remove it", key=f"tx_rm_ok_{name}")
+            st.button("Remove", key=f"tx_rm_go_{name}", on_click=_remove_value,
+                      args=(name, f"tx_rm_val_{name}", f"tx_rm_ok_{name}"))
+
+
+def render_box(coded: dict[str, dict]):
+    """Morphological box: every dimension with its values and paper counts."""
+    for kind, title in DIMENSION_GROUPS:
+        dims = [d for d in tax.dimensions if d.kind == kind]
+        if not dims:
+            continue
+        st.markdown(f"**{title}**")
+        rows = []
+        for d in dims:
+            c = taxonomy.counts(coded, d.name)
+            rows.append({"Dimension": d.label, "Values (papers)": "  |  ".join(
+                f"{v} ({c[v]})" for v in sorted(taxonomy.vocabulary(coded, d), key=lambda v: (-c[v], v.casefold()))),
+                "Papers without value": sum(not (a.get("dims") or {}).get(d.name) and taxonomy.applicable(d, a, tax)
+                                            for a in coded.values())})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                     column_config={"Values (papers)": st.column_config.TextColumn(width=900)})
+
+
+def render_cross(coded: dict[str, dict]):
+    labels = {d.name: d.label for d in tax.dimensions}
+    c1, c2 = st.columns(2)
+    a = c1.selectbox("Rows", list(labels), format_func=labels.get, key="tx_cross_a")
+    b = c2.selectbox("Columns", list(labels), index=min(1, len(labels) - 1), format_func=labels.get, key="tx_cross_b")
+    st.caption("Number of papers with both values")
+    _table(taxonomy.cross(coded, a, b))
+    st.markdown("**Round 1 → round 2**: old approaches or tags against the values of a dimension")
+    c1, c2 = st.columns(2)
+    name = c1.selectbox("Dimension", list(labels), format_func=labels.get, key="tx_old_dim")
+    attr = c2.radio("Round 1", ["approaches", "tags"], horizontal=True, key="tx_old_attr")
+    row_names = {x["number"]: coding.approach_label(x) for x in approaches} if attr == "approaches" else None
+    _table(taxonomy.old_vs_new(saved1, coded, attr, name, row_names))
+
+
+def render_progress(coded: dict[str, dict]):
+    ids = list(by_id)
+    st.markdown("**Progress**")
+    c = st.columns(4)
+    c[0].metric("Done", f"{sum(status_of(p) == tax.done_status for p in ids)} / {len(ids)}")
+    c[1].metric(nice(tax.decisions[0]), sum(decision_of(p) == tax.decisions[0] for p in ids))
+    c[2].metric("Included", sum(decision_of(p) not in (tax.decisions[0], tax.exclude_decision) for p in ids))
+    c[3].metric("Excluded", sum(decision_of(p) == tax.exclude_decision for p in ids))
+    gaps = [p for p in ids if status_of(p) == tax.done_status and decision_of(p) != tax.exclude_decision
+            and taxonomy.empty_dimensions(saved.get(p, {}), tax)]
+    st.markdown(f"**Done but with empty dimensions** ({len(gaps)}), e.g. after adding a dimension")
+    render_paper_rows(gaps, "txgaps")
+
+    st.markdown("**You vs AI** (papers where both gave values for a dimension)")
+    rows = []
+    for d in tax.dimensions:
+        both, same = taxonomy.agreement(coded, d.name)
+        rows.append({"Dimension": d.label, "Papers": both, "Identical": same,
+                     "Agreement": f"{same / both:.0%}" if both else ""})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Low agreement often means the dimension or its value definitions are unclear.")
+
+    st.markdown("**AI pre-fill for many papers** (stored as suggestions only; you still accept them per paper)")
+    labels = {d.name: d.label for d in tax.dimensions}
+    names = st.multiselect("Dimensions", list(labels), format_func=labels.get, key="tx_batch_dims",
+                           placeholder="Choose dimensions (e.g. a newly added one)")
+    todo = [p for p in ids if decision_of(p) != tax.exclude_decision
+            and any(n not in (saved.get(p, {}).get("ai_dims") or {}) for n in names)]
+    c1, c2 = st.columns([1, 2], vertical_alignment="bottom")
+    limit = c1.number_input("At most", min_value=1, max_value=max(1, len(todo)), value=min(10, max(1, len(todo))),
+                            key="tx_batch_n")
+    if c2.button(f"✨ Suggest for {min(limit, len(todo))} of {len(todo)} paper(s) without a suggestion",
+                 key="tx_batch_go", disabled=not (names and todo), width="stretch"):
+        bar = st.progress(0.0)
+        errors = []
+        for i, p in enumerate(todo[:limit], 1):
+            bar.progress(i / min(limit, len(todo)), text=f"{i}: {by_id[p].title[:60]}")
+            try:
+                run_dimension_ai(p, names)
+            except Exception as e:
+                errors.append(f"{by_id[p].title[:50]}: {e}")
+        bar.empty()
+        st.success(f"Done: {min(limit, len(todo)) - len(errors)} paper(s).")
+        for e in errors:
+            st.warning(e)
+
+
+def render_hierarchy(coded: dict[str, dict]):
+    """The cells in use (one row per path through the hierarchy levels) and the papers of a chosen cell."""
+    if not tax.hierarchy:
+        st.info("No hierarchy levels yet: give dimensions `kind: hierarchy` in config/dimensions.yaml.")
+        return
+    table = taxonomy.cells(coded, tax)
+    without = sum(not any(taxonomy.cell(a, tax)) for a in coded.values())
+    st.caption(f"{len(table)} cell(s) in use · {without} paper(s) without any level yet · "
+               "levels: " + " › ".join(d.label for d in tax.hierarchy))
+    if table.empty:
+        return
+    left, right = st.columns([1.3, 1])
+    with left:
+        st.markdown("\n".join(taxonomy.hierarchy_tree(coded, tax)[2:]))
+    with right:
+        labels = [" › ".join(str(row[d.label]) for d in tax.hierarchy) + f" ({row['Papers']})"
+                  for _, row in table.iterrows()]
+        i = st.selectbox("Papers in cell", range(len(table)), index=None, format_func=labels.__getitem__,
+                         key="tx_cell", placeholder="Choose a cell")
+        if i is not None:
+            render_paper_rows(table.iloc[i]["paper_ids"], "txcell")
+    st.dataframe(table.drop(columns="paper_ids"), hide_index=True, width="stretch")
+
+
+def render_taxonomy_overview():
+    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+    c1.markdown("### 🧬 Taxonomy (round 2)")
+    c2.button("← Back to paper", on_click=_set_view, args=("paper",), width="stretch", key="tx_back")
+    kind = st.segmented_control("Show", ["Hierarchy", "Dimensions", "Box", "Tables", "Progress & AI", "Notes", "Export"],
+                                default="Hierarchy", key="tx_kind", label_visibility="collapsed")
+    coded = {pid: saved[pid] for pid in by_id if pid in saved and decision_of(pid) != tax.exclude_decision}
+    if kind == "Hierarchy":
+        render_hierarchy(coded)
+    elif kind == "Box":
+        render_box(coded)
+    elif kind == "Tables":
+        render_cross(coded)
+    elif kind == "Progress & AI":
+        render_progress(coded)
+    elif kind == "Notes":
+        render_notes(all_notes, "txoverview")
+    elif kind == "Export":
+        included = {p for p in coded if decision_of(p) != tax.decisions[0]}
+        text = taxonomy.markdown(tax, coded, taxonomy.load_definitions(settings), only=included)
+        st.download_button("⬇️ Taxonomy (Markdown)", text.encode("utf-8"), "taxonomy.md", "text/markdown")
+        csv = taxonomy.export_table(papers, settings, review, tax).to_csv(index=False).encode("utf-8-sig")
+        st.download_button("⬇️ Round 2 (CSV)", csv, "slr_round2_export.csv", "text/csv")
+        st.caption("Counted: included papers of round 2 (not undecided, not excluded).")
+        st.markdown(text)
+    else:
+        render_dimension_overview(coded)
 
 
 # ---------- main ----------
 
 height = 900  # starting size only: the PDF height/width are dragged in the browser (script at the top)
-if ss.view == "coding":
+if ss.view == "coding" and not R2:
     render_coding_overview()
+elif ss.view == "taxonomy" and R2:
+    render_taxonomy_overview()
+elif R2 and not ss.compare and ss.get("wide_extraction"):  # old and new extraction get the full width
+    pid = current_paper(1)
+    render_header(1, pid)
+    render_review(1, pid, chat_height=height - 330)
 elif ss.compare:
     for slot, col in enumerate(st.columns(2), 1):
         with col:

@@ -38,13 +38,17 @@ def _normalize(f: FieldDef, value):
     return list(dict.fromkeys(one(v) for v in value))  # dedupe, keep order
 
 
-def build_model(review: ReviewConfig) -> type[BaseModel]:
-    """Pydantic model with one {value, evidence, page} entry per configured field.
+def _fields(review_or_fields) -> list[FieldDef]:
+    return review_or_fields.fields if isinstance(review_or_fields, ReviewConfig) else list(review_or_fields)
+
+
+def build_model(review: ReviewConfig | list[FieldDef]) -> type[BaseModel]:
+    """Pydantic model with one {value, evidence, page} entry per configured field (or per field of a list).
 
     All keys are required-but-nullable, which OpenAI strict structured output needs. The schema has no
     descriptions (they are in the prompt, see field_guide): Gemini rejects schemas with a lot of text."""
     defs = {}
-    for f in review.fields:
+    for f in _fields(review):
         extra = {"specify": (Optional[str], ...)} if f.specify else {}
         answer = create_model(f"Answer_{f.name}", value=(Optional[_value_type(f)], ...), **extra,
                               evidence=(Optional[str], ...), page=(Optional[int], ...))
@@ -52,10 +56,10 @@ def build_model(review: ReviewConfig) -> type[BaseModel]:
     return create_model("PaperExtraction", **defs)
 
 
-def field_guide(review: ReviewConfig) -> str:
+def field_guide(review: ReviewConfig | list[FieldDef]) -> str:
     """What each field means, for the prompt."""
     lines = []
-    for f in review.fields:
+    for f in _fields(review):
         line = f"- {f.name} ({f.label}, {f.type})" + (f": {f.description}" if f.description else "")
         if f.options:
             line += f" Options ({'one' if f.type == 'select' else 'any number'}): " + " | ".join(f.options) + "."
@@ -65,14 +69,35 @@ def field_guide(review: ReviewConfig) -> str:
     return "Fields:\n" + "\n".join(lines)
 
 
-def suggest(paper: Paper, settings: Settings, review: ReviewConfig, model: str | None = None) -> dict[str, dict]:
-    """Returns {field_name: {"value", "evidence", "page"[, "specify"]}}. `model` is a key of settings.chat_models."""
-    structured = llm.chat_model(settings, model).with_structured_output(build_model(review))
+CONTEXT_INTRO = """Earlier coding of this paper by a human (other fields). Use it as a hint where it helps,
+but answer from the paper text and verify everything; do not copy it."""
+
+
+def values_text(values: dict, review: ReviewConfig) -> str:
+    """Filled field values as '- label: value' lines, for a prompt."""
+    lines = []
+    for f in review.fields:
+        v = values.get(f.name)
+        if v in (None, "", []):
+            continue
+        v = "; ".join(map(str, v)) if isinstance(v, list) else v
+        spec = values.get(f.specify_name) if f.specify else None
+        lines.append(f"- {f.label}: {v}" + (f" ({spec})" if spec else ""))
+    return "\n".join(lines)
+
+
+def suggest(paper: Paper, settings: Settings, review: ReviewConfig, model: str | None = None,
+            fields: list[FieldDef] | None = None, context: str = "") -> dict[str, dict]:
+    """Returns {field_name: {"value", "evidence", "page"[, "specify"]}}. `model` is a key of settings.chat_models.
+    `fields` limits it to some fields (e.g. one section); `context` is earlier coding shown to the model."""
+    fields = review.fields if fields is None else fields
+    structured = llm.chat_model(settings, model).with_structured_output(build_model(fields))
     text = full_text(get_pages(paper, settings), settings.max_context_chars)
-    system = "\n\n".join(x for x in (SYSTEM_PROMPT, review.ai_instructions.strip(), field_guide(review)) if x)
+    extra = f"{CONTEXT_INTRO}\n{context.strip()}" if context.strip() else ""
+    system = "\n\n".join(x for x in (SYSTEM_PROMPT, review.ai_instructions.strip(), field_guide(fields), extra) if x)
     result = structured.invoke([SystemMessage(system), HumanMessage(f"Title: {paper.title}\n\n{text}")])
     answers = result.model_dump()
-    for f in review.fields:
+    for f in fields:
         if answers.get(f.name):
             answers[f.name]["value"] = _normalize(f, answers[f.name]["value"])
     return answers

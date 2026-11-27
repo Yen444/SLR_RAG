@@ -411,6 +411,57 @@ def test_fill_with_ai_discard_saves_nothing(tmp_path, monkeypatch):
     assert not any(e.label == "🔍 Show evidence in the PDF" for e in at.expander)
 
 
+def test_copy_extraction_from_the_other_paper(tmp_path, monkeypatch):
+    at = _app(tmp_path, monkeypatch)
+    at.toggle(key="compare").set_value(True).run()
+    left, right = at.session_state["slot1"], at.session_state["slot2"]
+
+    def widget(kind, pid, name):
+        return next(w for w in getattr(at, kind) if (w.key or "").startswith("fld_") and f"_{pid}_" in w.key
+                    and w.key.endswith(f"_{name}"))
+
+    def save(pid):
+        slot = 1 if pid == left else 2
+        next(b for b in at.button if b.label == "💾 Save" and f"form_{slot}_{pid}" in b.key).click().run()
+        assert not at.exception, at.exception
+
+    assert at.button(key=f"copyfrom_2_{right}").disabled  # left paper is empty
+    widget("text_area", right, "core_mechanism").set_value("Right only.")
+    widget("text_input", right, "application_domain_specify").set_value("finance")
+    save(right)
+    widget("text_area", left, "main_goal").set_value("Left goal.")
+    widget("multiselect", left, "target_application").set_value(["Process discovery"])
+    widget("selectbox", left, "application_domain").set_value("General-purpose")
+    save(left)
+
+    at.button(key=f"copyfrom_2_{right}").click().run()
+    assert not at.exception, at.exception
+    saved = {a["paper_id"]: a["fields"] for a in _annotations(tmp_path)}
+    assert not saved[right].get("main_goal")  # only in the form so far
+    assert widget("text_area", right, "main_goal").value == "Left goal."
+    save(right)
+    saved = {a["paper_id"]: a["fields"] for a in _annotations(tmp_path)}
+    assert saved[right]["main_goal"] == "Left goal." and saved[right]["target_application"] == ["Process discovery"]
+    assert saved[right]["core_mechanism"] == "Right only."  # empty on the left: kept
+    assert saved[right]["application_domain_specify"] is None  # goes along with its field
+    assert saved[left]["core_mechanism"] is None
+
+
+def test_copy_adds_tags_and_approaches(tmp_path, monkeypatch):
+    at = _app(tmp_path, monkeypatch)
+    at.toggle(key="compare").set_value(True).run()
+    left, right = at.session_state["slot1"], at.session_state["slot2"]
+    at.multiselect(key=f"tags_1_{left}").set_value(["Petri net", "shared"]).run()
+    at.multiselect(key=f"appr_1_{left}").set_value(["Model-based"]).run()
+    at.multiselect(key=f"tags_2_{right}").set_value(["own", "shared"]).run()
+    at.button(key=f"copyfrom_2_{right}").click().run()  # enabled although no extraction value is filled
+    assert not at.exception, at.exception
+    anns = {a["paper_id"]: a for a in _annotations(tmp_path)}
+    assert anns[right]["tags"] == ["own", "shared", "Petri net"] and anns[right]["approaches"] == [1]
+    assert anns[left]["tags"] == ["Petri net", "shared"]  # source unchanged
+    assert at.multiselect(key=f"tags_2_{right}").value == ["own", "shared", "Petri net"]
+
+
 def test_similar_papers_listed_with_title_and_file_name(tmp_path, monkeypatch):
     at = _app(tmp_path, monkeypatch, files=("gs/google_scholar_5_included.pdf", "sd/science_direct_4_included.pdf"))
     pid = at.session_state["slot1"]
@@ -476,3 +527,165 @@ def test_coding_overview_add_approach_and_merge_tags(tmp_path, monkeypatch):
     assert not at.exception, at.exception
     (ann,) = _annotations(tmp_path)
     assert ann["tags"] == ["Petri net"]  # merged into the existing spelling, no duplicate
+
+
+def _notes(tmp_path) -> list[dict]:
+    return json.loads((tmp_path / "data" / "notes.json").read_text(encoding="utf-8"))["notes"]
+
+
+def test_notes_quick_add_link_and_delete(tmp_path, monkeypatch):
+    at = _app(tmp_path, monkeypatch)
+    pid = at.session_state["slot1"]
+    at.text_input(key="note_new").input("Maybe merge the two simulation tags").run()
+    assert not at.exception, at.exception
+    (note,) = _notes(tmp_path)
+    assert note["text"] == "Maybe merge the two simulation tags" and note["paper_id"] == pid
+    assert at.text_input(key="note_new").value == ""  # cleared for the next thought
+    assert any("Maybe merge" in c.value for c in at.caption)  # shown on the paper's coding panel
+
+    at.checkbox(key="note_link").uncheck().run()
+    at.text_input(key="note_new").input("A general thought").run()
+    assert [n["paper_id"] for n in _notes(tmp_path)] == [pid, None]
+
+    next(b for b in at.sidebar.button if "Tags & approaches" in b.label).click().run()
+    at.segmented_control(key="coding_kind").set_value("Notes").run()
+    assert not at.exception, at.exception
+    at.button(key=f"notedel_overview_{note['id']}").click().run()
+    assert [n["text"] for n in _notes(tmp_path)] == ["A general thought"]
+
+
+# ---------- round 2 (taxonomy) ----------
+
+def _round2(tmp_path, monkeypatch, **kw):
+    """App switched to round 2, with a copy of config/dimensions.yaml (so + Dimension writes to tmp)."""
+    import shutil
+
+    dims = tmp_path / "dimensions.yaml"
+    shutil.copy(ROOT / "config" / "dimensions.yaml", dims)
+    monkeypatch.setenv("SLR_DIMENSIONS", str(dims))
+    at = _app(tmp_path, monkeypatch, **kw)
+    at.radio(key="round").set_value(2).run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _new_annotations(tmp_path) -> list[dict]:
+    folder = tmp_path / "data" / "new_annotations"
+    return [json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json")] if folder.exists() else []
+
+
+def test_round2_decision_is_separate_and_round1_is_shown(tmp_path, monkeypatch):
+    at = _app(tmp_path, monkeypatch)
+    next(s for s in at.selectbox if s.label == "Decision").set_value("maybe").run()
+    next(m for m in at.multiselect if m.label == "Tags").set_value(["DES"]).run()
+    before = _annotations(tmp_path)
+    at.radio(key="round").set_value(2).run()
+    assert not at.exception, at.exception
+    assert at.segmented_control(key="status_view").value == "todo"
+    assert at.segmented_control(key="decision_view").options == ["Undecided · 2", "Include · 0", "Exclude · 0"]
+    assert any(c.value.startswith("**Round 1:** maybe") for c in at.caption)
+    assert any(c.value == "**R1 tags:** DES" for c in at.caption)
+    assert not any(m.label == "Tags" for m in at.multiselect)  # round-1 tags are read only here
+    next(s for s in at.selectbox if s.label == "Decision").set_value("exclude").run()
+    (new,) = _new_annotations(tmp_path)
+    assert new["decision"] == "exclude" and "dims" in new
+    assert _annotations(tmp_path) == before  # round 1 untouched
+    _open_db(at)
+    assert any("R1: maybe" in t for t in _list_titles(at))
+    at.radio(key="round").set_value(1).run()
+    assert next(s for s in at.selectbox if s.label == "Decision").value == "maybe"
+
+
+def test_round2_ai_decision_accept(tmp_path, monkeypatch):
+    monkeypatch.setattr("slr_rag.assist.suggest_decision", lambda *a, **k: {
+        "decision": "exclude", "reasons": [load_review().exclusion_reasons[0]], "rationale": "no logs",
+        "evidence": "we", "page": 1})
+    at = _round2(tmp_path, monkeypatch)
+    next(b for b in at.button if b.label == "✨ Suggest decision").click().run()
+    assert any(c.value.startswith("✨ **AI: exclude**") for c in at.caption)
+    assert _new_annotations(tmp_path)[0]["decision"] == "undecided"  # only a suggestion
+    next(b for b in at.button if b.label == "Accept").click().run()
+    (new,) = _new_annotations(tmp_path)
+    assert new["decision"] == "exclude" and new["decision_reasons"] and new["decision_note"] == "no logs"
+
+
+def test_round2_old_and_new_extraction_side_by_side(tmp_path, monkeypatch):
+    at = _app(tmp_path, monkeypatch)
+    next(t for t in at.text_area if t.label == "D1. Core mechanism").set_value("Discrete-event simulation.")
+    next(b for b in at.button if b.label == "💾 Save").click().run()
+    at.radio(key="round").set_value(2).run()
+    assert any(m.value == "**Round 1 (read only)**" for m in at.markdown)
+    assert any(m.value == "Discrete-event simulation." for m in at.markdown)
+    assert any(m.value == "**Round 2 (new fields)**" for m in at.markdown)
+    assert not any(t.label == "D1. Core mechanism" for t in at.text_area)  # old fields are not editable
+    seen = {}
+    monkeypatch.setattr("slr_rag.extraction.suggest", lambda *a, **k: seen.update(k) or {
+        "core_workflow": {"value": "DES of a discovered model", "evidence": "x", "page": 1}})
+    at.selectbox(key=next(s.key for s in at.selectbox if s.key.startswith("aipartr2_"))).set_value(
+        "R3. Mechanism").run()
+    next(b for b in at.button if b.label == "✨ Fill with AI").click().run()
+    assert {f.section for f in seen["fields"]} == {"R3. Mechanism"}
+    assert "Discrete-event simulation." in seen["context"]  # round-1 extraction given as hints
+    next(b for b in at.button if b.label == "💾 Save").click().run()
+    (new,) = _new_annotations(tmp_path)
+    assert new["fields"]["core_workflow"] == "DES of a discovered model"
+    assert _annotations(tmp_path)[0]["fields"] == {"core_mechanism": "Discrete-event simulation."} | {
+        k: v for k, v in _annotations(tmp_path)[0]["fields"].items() if k != "core_mechanism"}
+    at.toggle(key="wide_extraction").set_value(True).run()
+    assert not at.exception and not any("pdfpanel" in (c.key or "") for c in at.main)
+
+
+def test_round2_dimensions_tags_ai_and_new_dimension(tmp_path, monkeypatch):
+    monkeypatch.setattr("slr_rag.assist.suggest_dimensions", lambda *a, **k: {
+        "behaviour_source": {"values": ["observed event data"], "new": [], "reason": "uses a log", "evidence": "x",
+                             "page": 1},
+        "tools": {"values": ["SIMOD"], "new": ["SIMOD"], "reason": None, "evidence": None, "page": None}})
+    at = _round2(tmp_path, monkeypatch)
+    box = next(m for m in at.multiselect if m.label == "F1 Model acquisition (supporting mechanism)")
+    box.set_value(["discovered from data", "Calibrated in a loop"]).run()
+    (new,) = _new_annotations(tmp_path)
+    assert new["dims"] == {"model_acquisition": ["discovered from data", "calibrated in a loop"]}  # seed spelling
+    assert any(m.label == "P1 Control flow" for m in at.multiselect)
+    next(m for m in at.multiselect if m.label.startswith("L1 ")).set_value(
+        ["no event data (model construction / transformation only)"]).run()
+    assert not any(m.label == "P1 Control flow" for m in at.multiselect)  # not applicable without event data
+    assert any(c.value.startswith("Not applicable in this cell: P1 Control flow") for c in at.caption)
+    assert any(c.value.startswith("Cell: **no event data") for c in at.caption)
+    next(b for b in at.button if b.label == "✨ Suggest with AI").click().run()
+    assert any(c.value.startswith("✨ AI: **SIMOD 🆕**") for c in at.caption)
+    assert not {"behaviour_source", "tools"} & _new_annotations(tmp_path)[0]["dims"].keys()  # suggestions only
+    next(b for b in at.button if b.label == "Use all AI values").click().run()
+    dims = _new_annotations(tmp_path)[0]["dims"]
+    assert dims["behaviour_source"] == ["observed event data"] and dims["tools"] == ["SIMOD"]
+    at.text_input(key=next(t.key for t in at.text_input if t.key.endswith("_label") and "newdim_1" in t.key)) \
+        .set_value("D8 Simulation horizon")
+    next(b for b in at.button if b.label == "Add dimension").click().run()
+    assert not at.exception, at.exception
+    assert "d8_simulation_horizon" in (tmp_path / "dimensions.yaml").read_text(encoding="utf-8")
+    assert any(m.label == "D8 Simulation horizon" for m in at.multiselect)
+
+
+def test_taxonomy_overview_pages(tmp_path, monkeypatch):
+    at = _round2(tmp_path, monkeypatch)
+    next(m for m in at.multiselect if m.label == "L1 Primary aim (role of the generated event data)").set_value(
+        ["synthetic data generation"]).run()
+    next(m for m in at.multiselect if m.label == "L2 Behaviour source").set_value(["specified model"]).run()
+    next(s for s in at.selectbox if s.label == "Decision").set_value("include").run()
+    next(b for b in at.button if b.label == "🧬 Taxonomy").click().run()
+    assert not at.exception, at.exception
+    assert any(m.value == "### 🧬 Taxonomy (round 2)" for m in at.markdown)
+    assert any("- **synthetic data generation** (1)" in m.value and "  - **specified model** (1)" in m.value
+               for m in at.markdown)  # hierarchy tree
+    at.selectbox(key="tx_cell").set_value(0).run()
+    assert any(b.label == "Paper number 0 about things" for b in at.button)
+    for page in ["Box", "Tables", "Progress & AI", "Notes", "Export", "Dimensions"]:
+        at.segmented_control(key="tx_kind").set_value(page).run()
+        assert not at.exception, (page, at.exception)
+    at.segmented_control(key="tx_kind").set_value("Export").run()
+    assert any("- **specified model** (1)" in m.value for m in at.markdown)
+    at.segmented_control(key="tx_kind").set_value("Dimensions").run()
+    at.selectbox(key="tx_dim").set_value("behaviour_source").run()
+    at.selectbox(key="tx_ren_old_behaviour_source").set_value("specified model")
+    at.text_input(key="tx_ren_new_behaviour_source").set_value("specified model (by hand)")
+    at.button(key="tx_ren_go_behaviour_source").click().run()
+    assert _new_annotations(tmp_path)[0]["dims"]["behaviour_source"] == ["specified model (by hand)"]

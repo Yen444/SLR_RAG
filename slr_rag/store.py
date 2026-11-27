@@ -9,11 +9,11 @@ from pathlib import PurePosixPath
 import pandas as pd
 
 from .catalog import Paper
-from .config import ReviewConfig, Settings
+from .config import ReviewConfig, Settings, TaxonomyConfig
 
 
 def default_annotation(paper: Paper, review: ReviewConfig) -> dict:
-    return {
+    ann = {
         "paper_id": paper.paper_id,
         "filename": paper.filename,
         "title": paper.title,
@@ -33,6 +33,13 @@ def default_annotation(paper: Paper, review: ReviewConfig) -> dict:
         "approaches": [],  # numbers of approaches in data/approaches.json
         "updated_at": None,
     }
+    if isinstance(review, TaxonomyConfig):  # round 2 (data/new_annotations/)
+        ann |= {
+            "dims": {},  # dimension name -> [values] (see taxonomy.py)
+            "ai_dims": {},  # dimension name -> {"values", "reason", "evidence", "page"} from the last AI suggestion
+            "ai_decision": {},  # {"decision", "reasons", "rationale", "evidence", "page"} from the last AI suggestion
+        }
+    return ann
 
 
 def _path(paper_id: str, settings: Settings):
