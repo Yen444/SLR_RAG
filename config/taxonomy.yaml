@@ -69,6 +69,8 @@ sections:
     - generator settings
     - method settings
     - run settings
+    - extensions / plug-ins
+    - target information system
     open: true
     description: 'What MUST a user supply to run the approach in the mode the paper presents as its method? High-level
       kinds only; the details (formalism, log attributes, formats) stay in R2.1. Values: process model = any formalism
@@ -79,7 +81,7 @@ sections:
       calendars, permissions, data values); generator settings = settings of a random structure generator (number of
       activities, pattern probabilities), not of a process; method settings = settings of the approach''s own algorithms
       (discovery thresholds, training hyperparameters, optimiser parameters, objective functions); run settings = settings that only steer the output (number
-      of cases, horizon, random seed, noise level, drift points, output format). An alternative mode goes into R2.3.
+      of cases, horizon, random seed, noise level, drift points, output format); extensions / plug-ins = code that adds to or changes the behaviour of the generator itself (plug-in classes), not a process description; target information system = a real (or test) information system that the approach operates or executes to produce the data (e.g. an ERP driven by recorded clicks), not data taken from it. An alternative mode goes into R2.3.
       If no value fits or one fits only weakly, add a new high-level value.'
   - name: optional_input
     label: R2.3 Optional input (high level)
@@ -93,6 +95,8 @@ sections:
     - generator settings
     - method settings
     - run settings
+    - extensions / plug-ins
+    - target information system
     open: true
     description: 'What CAN a user supply but does not have to: optional inputs and the inputs of alternative modes (e.g.
       PLG2: a BPMN model instead of random generation; SIMOD: a BPMN model instead of discovery). Same high-level values
