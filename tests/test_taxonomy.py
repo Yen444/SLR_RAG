@@ -182,25 +182,29 @@ def htax():
     return TaxonomyConfig(
         statuses=["todo", "done"], decisions=["undecided", "include", "exclude"],
         dimensions=[{"name": "aim", "kind": "hierarchy", "multi": True, "seed": ["generation", "no event data"]},
-                    {"name": "source", "kind": "hierarchy"},
+                    {"name": "source", "kind": "hierarchy", "multi": True},
                     {"name": "time", "not_for": ["no event data"]}, {"name": "tools", "kind": "flexible"}])
 
 
 def test_hierarchy_cells_applicability_and_tree(htax):
-    assert [d.name for d in htax.hierarchy] == ["aim", "source"] and not htax.dimension("aim").multi
+    assert [d.name for d in htax.hierarchy] == ["aim", "source"] and htax.dimension("aim").multi
     saved = {"p1": {"dims": {"aim": ["generation"], "source": ["log"]}},
              "p2": {"dims": {"aim": ["generation"]}},
-             "p3": {"dims": {"aim": ["no event data"], "source": ["log"]}}, "p4": {"dims": {}}}
-    assert taxonomy.cell(saved["p2"], htax) == ["generation", None]
+             "p3": {"dims": {"aim": ["no event data"], "source": ["log"]}}, "p4": {"dims": {}},
+             "p5": {"dims": {"aim": ["generation"], "source": ["log", "model"]}}}
+    assert taxonomy.cell(saved["p2"], htax) == [["generation"], []]
     assert taxonomy.cell_label(saved["p2"], htax) == "generation › ?" and taxonomy.cell_label(saved["p4"], htax) == ""
+    assert taxonomy.cell_label(saved["p5"], htax) == "generation › log + model"
+    assert taxonomy.cell_paths(saved["p5"], htax) == [("generation", "log"), ("generation", "model")]
     assert not taxonomy.applicable(htax.dimension("time"), saved["p3"], htax)
     assert [d.name for d in taxonomy.empty_dimensions(saved["p3"], htax)] == []  # time does not apply, tools is free
     assert [d.name for d in taxonomy.empty_dimensions(saved["p1"], htax)] == ["time"]
-    table = taxonomy.cells(saved, htax)
-    assert table[["Aim", "Source", "Papers"]].values.tolist() == [["generation", "?", 1], ["generation", "log", 1],
-                                                                 ["no event data", "log", 1]]
-    assert taxonomy.hierarchy_tree(saved, htax)[2:-1] == ["- **generation** (2)", "  - **?** (1)", "  - **log** (1)",
-                                                        "- **no event data** (1)", "  - **log** (1)"]
+    table = taxonomy.cells(saved, htax)  # p5 is in two cells
+    assert table[["Aim", "Source", "Papers"]].values.tolist() == [["generation", "?", 1], ["generation", "log", 2],
+                                                                 ["generation", "model", 1], ["no event data", "log", 1]]
+    assert taxonomy.hierarchy_tree(saved, htax)[2:-1] == ["- **generation** (3)", "  - **?** (1)", "  - **log** (2)",
+                                                          "  - **model** (1)", "- **no event data** (1)",
+                                                          "  - **log** (1)"]  # distinct papers per node
 
 
 def test_save_dimensions_keeps_kind_and_not_for(tmp_path, htax):
@@ -232,3 +236,63 @@ def test_suggest_dimensions_hierarchy_first_then_facets(settings, htax, two_pape
     calls.clear()  # facets only: the saved cell decides what applies
     assist.suggest_dimensions(a, settings, htax, {}, {}, names=["time", "tools"], cell={"aim": ["generation"]})
     assert [c[0] for c in calls] == [["time", "tools"]] and "Aim: generation" in calls[0][1]
+
+
+def test_values_without_papers_add_rename_move_remove(tmp_path, settings, htax, two_papers):
+    a, _ = two_papers
+    path = tmp_path / "dimensions.yaml"
+    taxonomy.save_dimensions(path, htax.dimensions)
+
+    def reload():
+        return htax.model_copy(update={"dimensions": [DimensionDef(**d) for d in
+                                                      yaml.safe_load(path.read_text(encoding="utf-8"))["dimensions"]]})
+
+    assert taxonomy.add_value(path, htax, {}, "aim", "  Data  augmentation ") == "Data augmentation"
+    t = reload()
+    assert t.dimension("aim").seed == ["generation", "no event data", "Data augmentation"]
+    assert taxonomy.add_value(path, t, {}, "aim", "GENERATION") == "generation"  # existing one, not added twice
+    assert reload().dimension("aim").seed == t.dimension("aim").seed
+    taxonomy.rename_seed(path, t, "aim", "generation", "data generation")
+    t = reload()
+    assert t.dimension("aim").seed == ["data generation", "no event data", "Data augmentation"]
+    taxonomy.move_seed(path, t, "aim", "Data augmentation", "source")
+    t = reload()
+    assert "Data augmentation" not in t.dimension("aim").seed and t.dimension("source").seed == ["Data augmentation"]
+    taxonomy.remove_seed(path, t, "source", "Data augmentation")
+    assert reload().dimension("source").seed == []
+    # a value typed on a paper is in the vocabulary (and so in the overview) without being a seed
+    saved = {a.paper_id: {"dims": {"source": ["event log"]}}}
+    assert taxonomy.vocabulary(saved, reload().dimension("source")) == ["event log"]
+
+
+
+def test_list_fields_counts_and_markdown(tax):
+    t = tax.model_copy(update={"fields": [*tax.fields, *TaxonomyConfig(
+        statuses=["todo"], decisions=["u"], sections=[{"title": "R3", "fields": [
+            {"name": "technique", "type": "multiselect", "options": ["DES", "ASP"], "open": True},
+            {"name": "state", "type": "select", "options": ["empty", "current"]}]}]).fields]})
+    assert [f.name for f in taxonomy.list_fields(t)] == ["technique", "state"]
+    saved = {"a": {"fields": {"technique": ["DES", "LSTM"], "state": "empty"}}, "b": {"fields": {"technique": ["DES"]}}}
+    assert dict(taxonomy.field_counts(saved, t.fields[1])) == {"DES": 2, "ASP": 0, "LSTM": 1}
+    md = taxonomy.markdown(t, saved, {})
+    assert "## Facets, perspective profile and comparison (from the extraction)" in md
+    assert "- **Technique**: DES (2) · ASP (0) · LSTM (1)" in md and "empty (1) · current (0)" in md
+
+
+def test_normalize_maps_options_without_their_brackets():
+    from slr_rag.config import FieldDef
+    from slr_rag.extraction import _normalize
+
+    f = FieldDef(name="t", type="multiselect", options=["resource-constrained (queues, calendars)", "order only"])
+    assert _normalize(f, ["Resource-constrained", "order  only", "LSTM"]) == \
+        ["resource-constrained (queues, calendars)", "order only", "LSTM"]
+
+
+def test_start_from_round1_copies_decisions(tax):
+    ex = taxonomy.start_from_round1({"decision": "exclude", "decision_reasons": ["off topic"], "decision_note": "n",
+                                     "pending": True}, tax)
+    assert ex == {"decision": "exclude", "decision_reasons": ["off topic"], "decision_note": "n", "pending": True}
+    inc = taxonomy.start_from_round1({"decision": "include", "decision_reasons": ["stale"]}, tax)
+    assert inc == {"decision": "include", "decision_reasons": []}  # reasons only for exclude
+    maybe = taxonomy.start_from_round1({"decision": "maybe", "decision_reasons": ["unclear"], "decision_note": "?"}, tax)
+    assert maybe == {"decision_note": "?"}  # not a round-2 decision: stays undecided

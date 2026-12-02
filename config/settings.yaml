@@ -3,6 +3,8 @@ papers_dir: ./papers          # PDFs, e.g. one subfolder per database: papers/sc
                               # A screening CSV in a folder (papers/science_direct/results.csv, included
                               # papers only) limits the app to the PDFs listed in it. See README.
 data_dir: ./data              # text cache, vector index, annotations (JSON)
+review_round: 2               # 1 = open coding (data/annotations/); 2 = taxonomy re-coding (data/new_annotations/),
+                              # with round 1 shown read only. Restart the app after changing it.
 
 # Which models to use: a name from the lists below.
 chat_model: gemini-flash-lite # default for chat and "Fill with AI" (switchable in the app sidebar)

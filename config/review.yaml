@@ -11,7 +11,7 @@ unsure_decision: maybe        # choosing this asks for an unsure reason (from th
 exclusion_reasons:            # reasons for exclude and for maybe
   - No concrete methodological approach
   - No synthetic event-log generation capability
-  - No complete, observable process-execution event logs
+  - No complete (contain whole case and not case prefix or suffix), observable process-execution event logs
   - Essential mechanism delegated externally
   - Generation/simulation/augmentation is only auxiliary
   - Insufficient methodological details

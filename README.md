@@ -112,20 +112,20 @@ Use these when the categories aren't fixed in advance. They grow while you read.
 
 ## Round 2: re-coding for the taxonomy
 
-Switch the sidebar to **Round 2 · taxonomy**. Round 2 has its own data (`data/new_annotations/`), so round 1 is never changed. Switch back to Round 1 at any time.
+`review_round: 2` in `config/settings.yaml` (the current setting) runs round 2; `1` brings back the round-1 open-coding screens (restart the app after changing it). Round 2 has its own data (`data/new_annotations/`), so round 1 is never changed; its results stay visible: the round-1 decision in the decision box, the paper's round-1 approaches (with descriptions) and tags above the dimensions, the old extraction next to the new one, and the **🏷️ Approaches** overview next to **🧬 Taxonomy** (round-1 approaches and tags, read only, with their papers). Each paper starts with its round-1 decision (include/exclude with reasons and note; *maybe* starts as *undecided*), links, relation note and pending mark.
 
 - **Config:**
-  - `config/taxonomy.yaml`: round-2 statuses, decisions (`undecided` until you decide, then include or exclude, no maybe), the **new extraction fields** (R1 Scope · R2 Input · R3 Mechanism: overall vs core workflow, supporting mechanism · R4 Output and perspectives · R5 Evaluation, incl. "No evaluation" · R6 Contribution and tool · R7 Configuration · R8 Notes) and the instructions for every AI button.
-  - `config/dimensions.yaml`: the **dimensions**, from general to specific. `kind: hierarchy` are the levels of the taxonomy tree (L1 primary aim › L2 behaviour source › L3 generation paradigm › L4 behaviour representation; one value each, together the paper's **cell**). `kind: taxonomy` are facets and profiles (F1–F7, P1–P6 perspective profile, G/H/I/J comparison), `kind: flexible` free columns. `not_for` lists hierarchy values for which a dimension doesn't apply (e.g. output perspectives when there is no event data): it is hidden on the paper, skipped by the AI and not counted as missing. The values of a dimension aren't configured (apart from `seed` values): they grow as tags while you code.
+  - `config/taxonomy.yaml`: round-2 statuses, decisions (`undecided` until you decide, then include or exclude, no maybe), the **new extraction fields** and the instructions for every AI button. Sections: R1 Scope · R2 Input · R3 Mechanism (overall vs core workflow, supporting mechanism, plus list fields for model acquisition, technique, hybrid pattern, time semantics, initial state, generation control) · R4 Output and perspectives (format, ground truth, the perspective profile as levels + details) · R5 Evaluation (incl. "No evaluation") · R6 Contribution and tool · R7 Configuration · R8 Notes. List fields with `open: true` accept values you type in.
+  - `config/dimensions.yaml`: the **tags**: the hierarchy levels (`kind: hierarchy`: L1 primary aim › L2 starting source › L3 mechanism; several tags allowed, e.g. every mechanism that creates or changes events; together they give the paper's **cell**, and a paper with several tags at a level is in several cells) **Process representation** (`kind: taxonomy`, outside the hierarchy) and **Others** (`kind: flexible`), a free list of tags (usage, formalism, tools, domain, ideas). `kind: taxonomy` and `not_for` (hierarchy values for which a dimension doesn't apply) are available for further tag dimensions. Values aren't configured (apart from `seed` values): they grow as tags while you code, and a value typed on a paper appears in the overview at once.
   - `data/new_dimension_values.json`: definitions of the values (edited in the overview, given to the AI, exported).
 - **On each paper:**
-  1. **Decision box:** shows the round-1 decision and reasons (read only) above the new decision. **✨ Suggest decision** proposes include/exclude with reasons, a rationale and the evidence page; **Accept** takes it. Round-1 tags, approaches and notes are shown read only. Linked papers, the relation note and the pending mark are carried over from round 1 and stay editable.
+  1. **Decision box:** shows the round-1 decision and reasons (read only) above the new decision. **✨ Suggest decision** proposes include/exclude with reasons, a rationale and the evidence page: **Accept** takes it, **Reject** keeps your decision (the suggestion is remembered as rejected), **✕** just closes it. Round-1 tags, approaches and notes are shown read only. Linked papers, the relation note and the pending mark are carried over from round 1 and stay editable.
   2. **📝 Extraction (old | new):** round 1 read only on the left, the new form on the right. **✨ Fill with AI** fills all sections or only the one you pick, and gets your round-1 coding as hints. Nothing is saved before **💾 Save**. **Wide extraction** hides the PDF so both columns get the full width; an evidence link brings the PDF back.
-  3. **🧬 Dimensions:** the hierarchy first (with the paper's cell), then facets and profiles, then free columns. Pick a value or type a new one. **✨ Suggest with AI** works in two steps: the hierarchy levels first, then the other dimensions for that cell (dimensions that don't apply are skipped). It prefers existing values, marks new ones 🆕, and gives a reason and the page. Save the new extraction first: the AI reads it too. Click **Use** for one dimension or **Use all AI values**. **+ Dimension** adds a dimension for all papers.
+  3. **🧬 Dimensions:** L1–L3 (with the paper's cell), then Process representation and Others. Pick a value or type a new one. **✨ Suggest with AI** works in two steps: the hierarchy levels first, then the other dimensions for that cell (dimensions that don't apply are skipped). It prefers existing values, marks new ones 🆕, and gives a reason and the page. Save the new extraction first: the AI reads it too. Click **Use** for one dimension or **Use all AI values**. **+ Dimension** adds a dimension for all papers.
 - **Overview** (sidebar → **🧬 Taxonomy**):
   - **Hierarchy:** the tree with paper counts per node, the cells in use, and the papers of a cell;
-  - **Dimensions:** values with counts and definitions (double-click to edit), the papers with a value, rename/merge, move a value to another dimension, remove a value, edit or add a dimension;
-  - **Box:** every dimension with its values and counts;
+  - **Dimensions:** values with counts and definitions (double-click to edit), **add a value** (with a definition) before any paper uses it, the papers with a value, rename/merge, move a value to another dimension, remove a value, edit or add a dimension;
+  - **Box:** every tag dimension with its values and counts, and every list field of the new extraction (facets, perspective profile, comparison) with its values and counts;
   - **Tables:** dimension × dimension, and round-1 approaches or tags × the values of a dimension;
   - **Progress & AI:** progress, papers that are done but have an empty (applicable) dimension, how often your values match the AI's, and an AI pre-fill for many papers. The pre-fill only stores suggestions, which you still accept per paper;
   - **Export:** the taxonomy as Markdown (hierarchy tree, dimensions, values, definitions, counts of included papers) and the round-2 CSV (with a `cell` column).
@@ -157,3 +157,11 @@ data/
 ```bash
 uv run pytest
 ```
+
+## Tools and related papers
+
+**🧰 Tools & related papers** (sidebar) has two hand-editable lists that change no coding or counts:
+
+- **Tools** that simulate, generate or augment event data: one table for tools introduced by included papers, one for external tools, each with users, link and usage, availability and a note. Both download as CSV.
+- **Related papers**: groups with a free relation note per paper and a main paper to extract information from.
+

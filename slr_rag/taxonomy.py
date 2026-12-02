@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 from collections import Counter
+from itertools import product
 from pathlib import Path
 
 import pandas as pd
@@ -23,14 +24,26 @@ from .config import DimensionDef, ReviewConfig, Settings, TaxonomyConfig
 CARRIED_OVER = ("linked_papers", "linked_files", "relation_note", "pending", "pending_note")
 
 
+def start_from_round1(old: dict, tax: TaxonomyConfig) -> dict:
+    """What a round-2 annotation takes over from round 1: CARRIED_OVER, and the decision with its reasons and note
+    if round 2 has that decision (e.g. include, exclude); otherwise (e.g. maybe) it stays at the default."""
+    out = {k: old[k] for k in CARRIED_OVER if k in old}
+    if old.get("decision") in tax.decisions:
+        out["decision"] = old["decision"]
+        out["decision_reasons"] = list(old.get("decision_reasons") or []) if old["decision"] in tax.reason_decisions else []
+    if old.get("decision_note"):
+        out["decision_note"] = old["decision_note"]
+    return out
+
+
 def get(paper: Paper, settings: Settings, tax: TaxonomyConfig, review: ReviewConfig) -> dict:
-    """Round-2 annotation of a paper; the first time, seeded with CARRIED_OVER from round 1 (not saved yet)."""
+    """Round-2 annotation of a paper; the first time, seeded from round 1 (`start_from_round1`, not saved yet)."""
     s2 = settings.round2()
     if (s2.annotations_dir / f"{paper.paper_id}.json").exists():
         return store.get(paper, s2, tax)
     ann = store.default_annotation(paper, tax)
     old = store.get(paper, settings, review)
-    ann |= {k: old[k] for k in CARRIED_OVER if k in old}
+    ann |= start_from_round1(old, tax)
     return ann
 
 
@@ -121,25 +134,34 @@ def empty_dimensions(ann: dict, tax: TaxonomyConfig) -> list[DimensionDef]:
     return [d for d in tax.dimensions if d.classifies and not dims.get(d.name) and applicable(d, ann, tax)]
 
 
-def cell(ann: dict, tax: TaxonomyConfig) -> list[str | None]:
-    """The paper's value at each hierarchy level (None where not coded yet)."""
+def cell(ann: dict, tax: TaxonomyConfig) -> list[list[str]]:
+    """The paper's values at each hierarchy level (a level may have several tags; [] where not coded yet)."""
     dims = ann.get("dims") or {}
-    return [(dims.get(d.name) or [None])[0] for d in tax.hierarchy]
+    return [list(dims.get(d.name) or []) for d in tax.hierarchy]
+
+
+def cell_paths(ann: dict, tax: TaxonomyConfig) -> list[tuple[str, ...]]:
+    """Every path through the levels the paper belongs to (one per combination of its tags; '?' = not coded).
+    Empty when no level is coded."""
+    levels = cell(ann, tax)
+    if not any(levels):
+        return []
+    return list(product(*[v or ["?"] for v in levels]))
 
 
 def cell_label(ann: dict, tax: TaxonomyConfig) -> str:
-    """'L1 value › L2 value › …' ('?' for levels not coded yet; '' when nothing is coded)."""
-    values = cell(ann, tax)
-    return " › ".join(v or "?" for v in values) if any(values) else ""
+    """'L1 value › L2 value + other value › …' ('?' for levels not coded yet; '' when nothing is coded)."""
+    levels = cell(ann, tax)
+    return " › ".join(" + ".join(v) or "?" for v in levels) if any(levels) else ""
 
 
 def cells(saved: dict[str, dict], tax: TaxonomyConfig) -> pd.DataFrame:
-    """One row per cell in use: the hierarchy values, the number of papers and their ids (sorted by the levels)."""
+    """One row per cell in use: the hierarchy values, the number of papers and their ids (sorted by the levels).
+    A paper with several tags at a level is in several cells."""
     groups: dict[tuple, list[str]] = {}
     for pid, ann in saved.items():
-        values = cell(ann, tax)
-        if any(values):
-            groups.setdefault(tuple(v or "?" for v in values), []).append(pid)
+        for path in cell_paths(ann, tax):
+            groups.setdefault(path, []).append(pid)
     names = [d.label for d in tax.hierarchy]
     rows = [{**dict(zip(names, k)), "Papers": len(v), "paper_ids": v} for k, v in sorted(groups.items())]
     return pd.DataFrame(rows, columns=[*names, "Papers", "paper_ids"])
@@ -238,6 +260,42 @@ def update_dimension(path: Path, tax: TaxonomyConfig, name: str, **changes) -> N
     save_dimensions(path, dims)
 
 
+# ---------- values that no paper uses yet (seed values in config/dimensions.yaml) ----------
+
+def add_value(path: Path, tax: TaxonomyConfig, saved: dict[str, dict], name: str, value: str) -> str:
+    """Add a value to a dimension without a paper (as a seed value); an existing one (ignoring case/spaces)
+    is returned as it is. Returns the value as stored."""
+    dim = tax.dimension(name)
+    value = coding.canonical(value, vocabulary(saved, dim))
+    if value and value not in dim.seed:
+        update_dimension(path, tax, name, seed=[*dim.seed, value])
+    return value
+
+
+def rename_seed(path: Path, tax: TaxonomyConfig, name: str, old: str, new: str) -> None:
+    """Rename (or merge away) a seed value, so it doesn't come back under its old name."""
+    dim = tax.dimension(name)
+    if old in dim.seed:
+        update_dimension(path, tax, name, seed=list(dict.fromkeys(new if v == old else v for v in dim.seed)))
+
+
+def remove_seed(path: Path, tax: TaxonomyConfig, name: str, value: str) -> None:
+    dim = tax.dimension(name)
+    if value in dim.seed:
+        update_dimension(path, tax, name, seed=[v for v in dim.seed if v != value])
+
+
+def move_seed(path: Path, tax: TaxonomyConfig, src: str, value: str, dst: str) -> None:
+    """Move a seed value to another dimension's seeds."""
+    s, d = tax.dimension(src), tax.dimension(dst)
+    if value not in s.seed or src == dst:
+        return
+    dims = [x.model_copy(update={"seed": [v for v in x.seed if v != value]}) if x.name == src else
+            x.model_copy(update={"seed": list(dict.fromkeys([*x.seed, value]))}) if x.name == dst else x
+            for x in tax.dimensions]
+    save_dimensions(path, dims)
+
+
 # ---------- analysis and export ----------
 
 def cross(saved: dict[str, dict], a: str, b: str) -> pd.DataFrame:
@@ -301,18 +359,17 @@ def export_table(papers: list[Paper], settings: Settings, review: ReviewConfig, 
 
 
 def hierarchy_tree(saved: dict[str, dict], tax: TaxonomyConfig) -> list[str]:
-    """Markdown lines: the hierarchy as an indented list, each node with its number of papers."""
-    counts: Counter = Counter()
-    for ann in saved.values():
-        values = cell(ann, tax)
-        if any(values):
-            path = tuple(v or "?" for v in values)
-            counts.update(path[:i + 1] for i in range(len(path)))
-    if not counts:
+    """Markdown lines: the hierarchy as an indented list, each node with its number of (distinct) papers."""
+    papers: dict[tuple, set] = {}
+    for pid, ann in saved.items():
+        for path in cell_paths(ann, tax):
+            for i in range(len(path)):
+                papers.setdefault(path[:i + 1], set()).add(pid)
+    if not papers:
         return []
     lines = ["## Hierarchy", ""]
-    for node in sorted(counts):
-        lines.append(f"{'  ' * (len(node) - 1)}- **{node[-1]}** ({counts[node]})")
+    for node in sorted(papers):
+        lines.append(f"{'  ' * (len(node) - 1)}- **{node[-1]}** ({len(papers[node])})")
     return lines + [""]
 
 
@@ -337,4 +394,29 @@ def markdown(tax: TaxonomyConfig, saved: dict[str, dict], definitions: dict, onl
                 text = definitions.get(d.name, {}).get(v, "")
                 lines.append(f"- **{v}** ({c[v]})" + (f": {text}" if text else ""))
             lines.append("")
+    fields = list_fields(tax)
+    if fields:
+        lines += ["## Facets, perspective profile and comparison (from the extraction)", ""]
+        section = None
+        for f in fields:
+            if f.section != section:
+                section = f.section
+                lines += [f"### {section}", ""]
+            c = field_counts(pool, f)
+            lines.append(f"- **{f.label}**: " + " · ".join(f"{v} ({n})" for v, n in c.items()))
+        lines.append("")
     return "\n".join(lines)
+
+
+def list_fields(tax: TaxonomyConfig) -> list:
+    """Extraction fields with options (select/multiselect): the facets, profiles and comparison items."""
+    return [f for f in tax.fields if f.type in ("select", "multiselect")]
+
+
+def field_counts(saved: dict[str, dict], field) -> Counter:
+    """How many papers chose each value of a list field (options first, then typed-in values)."""
+    c: Counter = Counter()
+    for ann in saved.values():
+        v = (ann.get("fields") or {}).get(field.name)
+        c.update(v if isinstance(v, list) else [v] if v not in (None, "") else [])
+    return Counter({o: c.get(o, 0) for o in field.options} | dict(c))

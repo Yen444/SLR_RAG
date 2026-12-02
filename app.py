@@ -2,11 +2,13 @@
 
 import html
 import mimetypes
+import re
+from pathlib import PurePosixPath
 
 import pandas as pd
 import streamlit as st
 
-from slr_rag import assist, chat, coding, extraction, index, llm, notes, screening, store, taxonomy, viewer
+from slr_rag import assist, chat, coding, extraction, index, llm, notes, pipeline, screening, store, taxonomy, tools, viewer
 from slr_rag.catalog import scan_papers
 from slr_rag.config import FieldDef, load_review, load_settings, load_taxonomy, taxonomy_paths
 
@@ -18,6 +20,12 @@ ss = st.session_state
 # Panels are keyed containers (class "st-key-<key>"), styled here so PDF and review areas are clearly apart.
 st.html("""
 <style>
+.listtable { width: 100%; font-size: 0.85rem; border-collapse: collapse; }
+.listtable th, .listtable td { border: 1px solid rgba(128,128,128,.35); padding: 4px 8px; vertical-align: top; text-align: left; overflow-wrap: break-word; }
+.listtable td span { white-space: nowrap; }
+.listtable a { overflow-wrap: anywhere; }
+.grouptable tbody { border-top: 3px solid rgba(128,128,128,.7); }
+.listtable .avail { min-width: 7.5em; display: inline-block; }
 /* Streamlit's top toolbar is fixed over the page; keep it slim and start content below it */
 header[data-testid="stHeader"].stAppHeader, header[data-testid="stHeader"] { height: 2.5rem; min-height: 2.5rem; }
 .block-container, [data-testid="stMainBlockContainer"] { padding: 3rem 1rem 1rem; }
@@ -43,6 +51,9 @@ header[data-testid="stHeader"].stAppHeader, header[data-testid="stHeader"] { hei
 [class*="st-key-reviewpanel_"] [data-baseweb="select"] { font-size: .85rem; }
 [class*="st-key-reviewpanel_"] [data-baseweb="select"] > div { min-height: 2.1rem; }
 [class*="st-key-reviewpanel_"] [data-baseweb="tab"] { height: 2.2rem; }
+/* the two overview buttons side by side: tight enough for their labels */
+.st-key-nav_tax button, .st-key-nav_appr button { padding: 0 .3rem; }
+.st-key-nav_tax button p, .st-key-nav_appr button p { font-size: .82rem; white-space: nowrap; }
 /* compact sidebar */
 [data-testid="stSidebarUserContent"] { padding-top: 0; }
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: .5rem; }
@@ -68,8 +79,10 @@ header[data-testid="stHeader"].stAppHeader, header[data-testid="stHeader"] { hei
   text-overflow: ellipsis; }
 .st-key-paperlist [data-testid="stCaptionContainer"] { padding: 6px 8px 2px; }
 /* status and decision buttons: separate rounded boxes, also when a row wraps */
-.st-key-status_view [role="radiogroup"], .st-key-decision_view [role="radiogroup"] { flex-wrap: wrap; gap: 4px; }
-.st-key-status_view button, .st-key-decision_view button { border-radius: 8px !important; margin: 0 !important; }
+.st-key-status_view [role="radiogroup"], .st-key-decision_view [role="radiogroup"],
+.st-key-ai_view [role="radiogroup"] { flex-wrap: wrap; gap: 4px; }
+.st-key-status_view button, .st-key-decision_view button,
+.st-key-ai_view button { border-radius: 8px !important; margin: 0 !important; }
 /* drag handles added by the script below: PDF height (bottom grip) and PDF/review split (column edge) */
 [class*="st-key-pdfpanel_"] { position: relative; }
 [class*="st-key-pdfpanel_"] iframe { height: var(--pdf-h, 900px) !important; }
@@ -226,16 +239,16 @@ papers, scope, records = _scan(str(settings.papers_dir), ss.scan_token, csv_stam
 by_id = {p.paper_id: p for p in papers}
 # Round 1 = data/annotations/, round 2 (re-coding for the taxonomy) = data/new_annotations/.
 # In round 2 nothing of round 1 is written: `asettings` points the store at the new folder, `cfg` is its config.
-ss.setdefault("round", 1)
-R2 = ss.round == 2
+R2 = settings.review_round == 2  # settings.yaml `review_round`
 RK = "r2" if R2 else ""  # in widget/session keys of the extraction form, so the two rounds never mix
 asettings = settings.round2() if R2 else settings
 cfg = tax if R2 else review
 saved1 = store.load_all(settings)
 saved = store.load_all(asettings) if R2 else saved1
-if R2:  # papers not yet opened in round 2 show what they will start with (links, pending mark)
-    for _pid, _a in saved1.items():
-        saved.setdefault(_pid, {k: _a[k] for k in taxonomy.CARRIED_OVER if k in _a})
+if R2:  # papers not yet opened in round 2 show what they will start with (decision, links, pending mark)
+    for _pid in by_id:
+        if _pid not in saved:
+            saved[_pid] = taxonomy.start_from_round1(saved1.get(_pid, {"decision": review.decisions[0]}), tax)
 approaches = coding.load_approaches(settings)
 all_notes = notes.load_notes(settings)
 
@@ -278,6 +291,12 @@ def pending_of(pid: str) -> bool:
     return saved.get(pid, {}).get("pending", False)
 
 
+def prefilled_of(pid: str) -> bool:
+    """Prefilled by AI and not yet checked (status not done), the papers marked 🤖 in the decision box."""
+    a = saved.get(pid, {})
+    return bool(a.get("ai_prefilled")) and a.get("status") != tax.done_status
+
+
 def database_of(pid: str) -> str:
     """Top-level folder of papers/ (one per database); '' for PDFs directly in papers/."""
     return by_id[pid].folder.split("/")[0]
@@ -307,7 +326,7 @@ def label(pid: str, with_folder: bool = False) -> str:
     tag = "" if decision_of(pid) == cfg.decisions[0] else f" · {decision_of(pid)}"
     if R2:  # the round-1 decision, unless it was the default (include)
         r1 = saved1.get(pid, {}).get("decision", review.decisions[0])
-        tag += "" if r1 == review.decisions[0] else f" · R1: {r1}"
+        tag += "" if r1 == review.decisions[0] else f" · old: {r1}"
     folder = f"📁 {by_id[pid].folder} · " if with_folder and by_id[pid].folder else ""
     mark = f"🕓 {nice(status_of(pid))} · " if pending_of(pid) else ""  # pending papers are not in the todo list
     return f"{folder}{mark}{by_id[pid].title}{tag}"
@@ -410,9 +429,13 @@ def _open_from_overview(pid: str):
     ss.slot1, ss.view = pid, "paper"
 
 
+def _filter_clicked():
+    ss.filter_clicked = True
+
+
 def _add_note():
     """Quick-add box: saved on Enter, linked to the paper open on the left unless unticked; the box is cleared."""
-    pid = ss.get("slot1") if ss.get("note_link", True) and ss.get("view") not in ("coding", "taxonomy") else None
+    pid = ss.get("slot1") if ss.get("note_link", True) and ss.get("view") not in ("coding", "taxonomy", "lists") else None
     if notes.add_note(settings, ss.get("note_new", ""), pid if pid in by_id else None):
         st.toast("Note saved ✓")
     ss.note_new = ""
@@ -439,13 +462,6 @@ def _goto(pid: str, page: int | None, quote: str | None = None):
     phrase = " ".join((quote or "").split()[:8]) or None
     ss[f"goto_{pid}"] = {"page": page, "search": phrase, "nonce": ss.goto_counter}
     ss.wide_extraction = False  # the PDF has to be visible to show the evidence
-
-
-def _switch_round():
-    """Each round has its own statuses and decisions, so the filters start fresh."""
-    ss.status_view = (tax if ss.round == 2 else review).statuses[0]
-    ss.decision_view = None
-    ss.view = "paper"
 
 
 def render_paper_list(pids: list[str], slot: int):
@@ -495,22 +511,288 @@ def render_notes(items: list[dict], prefix: str):
             st.divider()
 
 
+# ---------- tools and related-paper lists (independent of any coding) ----------
+
+def _short(pid: str) -> str:
+    return PurePosixPath(by_id[pid].filename).stem.removesuffix("_included") if pid in by_id else pid
+
+
+def _paper_label(pid: str) -> str:
+    return f"{_short(pid)} · {by_id[pid].title[:80]}" if pid in by_id else pid
+
+
+def _paper_html(pid: str, main: bool = False) -> str:
+    title = html.escape(by_id[pid].title if pid in by_id else pid, quote=True)
+    return f'<span title="{title}">{html.escape(_short(pid))}{" ★" if main else ""}</span>'
+
+
+def _text_html(text: str) -> str:
+    """Escaped text; web addresses become links."""
+    out = []
+    for token in re.split(r"(\s+)", text or ""):
+        if re.match(r"(https?://|www\.)\S+|[\w-]+(\.[\w-]+)*\.(com|org|net|de|it|edu)(/\S*)?[;,.]?$", token):
+            url = token.rstrip(";,.")
+            href = url if url.startswith("http") else f"https://{url}"
+            out.append(f'<a href="{html.escape(href, quote=True)}" target="_blank">{html.escape(url)}</a>'
+                       + html.escape(token[len(url):]))
+        else:
+            out.append(html.escape(token))
+    return "".join(out).replace("\n", "<br>").replace("$", "&#36;")
+
+
+def _html_table(header: list[str], rows: list[list[str]]):
+    head = "".join(f"<th>{h}</th>" for h in header)
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    st.markdown(f'<table class="listtable"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>',
+                unsafe_allow_html=True)
+
+
+def _saved_list(message: str):
+    ss.lists_ver = ss.get("lists_ver", 0) + 1  # fresh editor widgets
+    st.toast(message)
+
+
+def render_lists_overview():
+    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+    c1.markdown("### 🧰 Tools & related papers")
+    c2.button("← Back to paper", on_click=_set_view, args=("paper",), width="stretch")
+    kind = st.segmented_control("List", ["Tools", "Related papers"], default="Tools", key="lists_kind",
+                                label_visibility="collapsed")
+    if kind == "Related papers":
+        render_groups()
+    else:
+        render_tools()
+
+
+def _included(pid: str) -> bool:
+    """The two lists only account for included papers; others stay in the files and come back if included."""
+    return pid in by_id and decision_of(pid) == "include"
+
+
+def _included_tools(items: list[dict]) -> list[dict]:
+    out = []
+    for t in items:
+        originals, used_by = [[p for p in t[key] if _included(p)] for key in ("originals", "used_by")]
+        if originals or used_by or not (t["originals"] or t["used_by"]):  # a tool without any paper yet stays
+            main = t["main"] if t["main"] in originals else (originals[0] if originals else "")
+            out.append(t | {"originals": originals, "used_by": used_by, "main": main})
+    return out
+
+
+def render_tools():
+    stored = tools.load_tools(settings)
+    items = _included_tools(stored)
+    c1, c2 = st.columns([2, 1])
+    query = c1.text_input("Search tools", key="tool_query", placeholder="🔎 Name, note, usage or paper",
+                          label_visibility="collapsed").strip().casefold()
+    wanted = c2.multiselect("Availability", tools.AVAILABILITY, key="tool_avail", placeholder="Any availability",
+                            label_visibility="collapsed")
+
+    def matches(t: dict) -> bool:
+        text = " ".join([t["name"], *t["aliases"], t["usage"], t["note"], t["link"],
+                         *(_paper_label(p) for p in t["originals"] + t["used_by"])]).casefold()
+        return query in text and (not wanted or t["availability"] in wanted)
+
+    shown = [t for t in items if matches(t)]
+    st.caption("★ = main original paper. Hover over a paper to see its title. Only coded, included papers are listed. "
+               "**Bold** = a name the authors gave it; not bold = no name of its own, only a descriptive label.")
+    tabs = st.tabs([f"Introduced by included papers ({sum(bool(t['originals']) for t in shown)})",
+                    f"External tools ({sum(not t['originals'] for t in shown)})"])
+    for tab, internal in zip(tabs, [True, False]):
+        with tab:
+            part = [t for t in shown if bool(t["originals"]) == internal]
+            header = ["Tool / approach", *(["Original paper(s)"] if internal else []), "Used by",
+                      "Link and how to use", "Availability", "Note"]
+            rows, export = [], []
+            for t in part:
+                link = "<br>".join(x for x in (_text_html(t["link"]), _text_html(t["usage"])) if x) or "not recorded"
+                name = f"<b>{html.escape(t['name'])}</b>" if t["named"] else html.escape(t["name"])
+                rows.append([name,
+                             *([", ".join(_paper_html(p, p == t["main"] and len(t["originals"]) > 1)
+                                          for p in t["originals"])] if internal else []),
+                             ", ".join(map(_paper_html, t["used_by"])), link,
+                             f'<span class="avail">{t["availability"]}</span>', _text_html(t["note"])])
+                export.append({"tool": t["name"], "named_by_authors": "yes" if t["named"] else "no",
+                               "original_papers": "; ".join(map(_short, t["originals"])),
+                               "main_paper": _short(t["main"]) if t["main"] else "",
+                               "used_by": "; ".join(map(_short, t["used_by"])), "link": t["link"],
+                               "how_to_use": t["usage"], "availability": t["availability"], "note": t["note"]})
+            st.download_button("Download this table (CSV)", pd.DataFrame(export).to_csv(index=False).encode("utf-8-sig"),
+                               f"tools_{'included' if internal else 'external'}.csv", "text/csv",
+                               key=f"tooldl_{internal}")
+            with st.container(key=f"tooltable_{internal}", height=560):
+                _html_table(header, rows)
+    edit_tool(items, {t["id"]: t for t in stored})
+
+
+def edit_tool(items: list[dict], stored: dict[int, dict]):
+    by_tool = {t["id"]: t for t in items}
+    with st.expander("✏️ Add or edit a tool", key="tool_editor"):
+        ver = ss.get("lists_ver", 0)
+        tid = st.selectbox("Tool", [0, *by_tool], format_func=lambda i: by_tool[i]["name"] if i else "➕ New tool",
+                           key=f"tool_pick_{ver}")
+        t = by_tool.get(tid, tools.TOOL_DEFAULTS)
+        k = f"tool_{tid}_{ver}"
+        full = stored.get(tid, tools.TOOL_DEFAULTS)  # also holds the papers that are not included (kept on save)
+        choices = [p for p in by_id if _included(p)]
+        name = st.text_input("Name", t["name"], key=f"{k}_name")
+        named = st.checkbox("The authors gave it this name (untick for a descriptive label)", t["named"],
+                            key=f"{k}_named")
+        originals = st.multiselect("Original paper(s): none = external tool", choices, t["originals"],
+                                   format_func=_paper_label, key=f"{k}_orig")
+        main = st.selectbox("Main original paper", originals, format_func=_paper_label, key=f"{k}_main",
+                            index=originals.index(t["main"]) if t["main"] in originals else 0) if originals else ""
+        used_by = st.multiselect("Used by", choices, t["used_by"],
+                                 format_func=_paper_label, key=f"{k}_used")
+        link = st.text_input("Link", t["link"], key=f"{k}_link")
+        usage = st.text_area("How to use (plug-in, library, web app, part of another tool…)", t["usage"],
+                             key=f"{k}_usage")
+        availability = st.selectbox("Availability", tools.AVAILABILITY,
+                                    index=tools.AVAILABILITY.index(t["availability"]), key=f"{k}_av")
+        note = st.text_area("Note", t["note"], key=f"{k}_note")
+        c1, c2, c3 = st.columns([1, 1.4, 1], vertical_alignment="center")
+        if c1.button("💾 Save tool", key=f"{k}_save", type="primary"):
+            try:
+                hidden = {key: [p for p in full[key] if not _included(p)] for key in ("originals", "used_by")}
+                tools.save_tool(settings, dict(t) | {
+                    "name": name, "named": named, "originals": originals + hidden["originals"], "main": main,
+                    "used_by": used_by + hidden["used_by"], "link": link.strip(),
+                    "usage": usage.strip(), "availability": availability, "note": note.strip()})
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                _saved_list("Tool saved ✓")
+                st.rerun()
+        if tid:
+            sure = c2.checkbox("Yes, delete this tool", key=f"{k}_sure")
+            if c3.button("🗑️ Delete", key=f"{k}_del", disabled=not sure):
+                tools.delete_tool(settings, tid)
+                _saved_list("Tool deleted")
+                st.rerun()
+            _open_buttons([p for p in t["originals"] + t["used_by"] if p in by_id], k)
+
+
+def _open_buttons(pids: list[str], key: str, label=_paper_label):
+    if pids:
+        st.caption("Open a paper:")
+    for pid in pids:
+        st.button(label(pid), key=f"{key}_open_{pid}", type="tertiary", on_click=_open_from_overview,
+                  args=(pid,))
+
+
+def render_groups():
+    stored = tools.load_groups(settings)
+    groups = []  # only included papers; a group needs two of them to be shown
+    for g in stored:
+        members = [p for p in g["papers"] if _included(p["paper_id"])]
+        if len(members) >= 2:
+            groups.append(g | {"papers": members, "main": g["main"] if _included(g["main"]) else ""})
+    st.caption("A record of how papers are related. It changes no coding and no counts. Only included papers are "
+               "shown" + (f"; {len(stored) - len(groups)} group(s) with fewer than two of them are hidden."
+                          if len(stored) > len(groups) else "."))
+    query = st.text_input("Search groups", key="group_query", placeholder="🔎 google_scholar_118, a title or a note",
+                          label_visibility="collapsed").strip().casefold()
+    # a whole group is shown when any of its papers (file name or title) or notes matches
+    found = [g for g in groups if query in " ".join(
+        [g["note"], *(f"{_paper_label(p['paper_id'])} {p['note']}" for p in g["papers"])]).casefold()]
+    if query:
+        st.caption(f"{len(found)} of {len(groups)} groups")
+    edit_group(groups, found, query, {g["id"]: g for g in stored})
+    if found:
+        # one row per paper, so each relation note stays beside its paper; the group's cells span its rows
+        bodies = []
+        for g in found:
+            size = len(g["papers"])
+            main = _paper_html(g["main"]) if g["main"] else ""
+            rows = []
+            for i, p in enumerate(g["papers"]):
+                cells = f"<td>{_paper_html(p['paper_id'])}</td><td>{_text_html(p['note'])}</td>"
+                if i == 0:
+                    cells += f'<td rowspan="{size}">{main}</td><td rowspan="{size}">{_text_html(g["note"])}</td>'
+                rows.append(f"<tr>{cells}</tr>")
+            bodies.append(f"<tbody>{''.join(rows)}</tbody>")
+        head = "".join(f"<th>{h}</th>" for h in ["Papers", "Relation notes", "Main paper", "Group note"])
+        st.markdown(f'<table class="listtable grouptable"><thead><tr>{head}</tr></thead>{"".join(bodies)}</table>',
+                    unsafe_allow_html=True)
+    elif not groups:
+        st.info("No groups yet. Choose ➕ New group above to create the first one.")
+
+
+def edit_group(groups: list[dict], found: list[dict], query: str, stored: dict[int, dict]):
+    """The editor sits above the table. A search with one hit opens that group; a saved group stays open."""
+    by_group = {g["id"]: g for g in found}
+    ver = ss.get("lists_ver", 0)
+    options = [*by_group, 0]  # 0 = a new group
+    last = ss.get("group_last")
+    only_hit = found[0]["id"] if query and len(found) == 1 else None
+    default = only_hit if only_hit is not None else (last if last in by_group else None)
+    gid = st.selectbox(
+        "Edit a group", options, key=f"group_pick_{ver}_{query}", placeholder="✏️ Choose a group to edit, or ➕ New group",
+        index=None if default is None else options.index(default),
+        format_func=lambda i: " + ".join(_short(p["paper_id"]) for p in by_group[i]["papers"]) if i else "➕ New group")
+    if gid is None:
+        return
+    with st.container(key="group_editor", border=True):
+        g = by_group.get(gid, tools.GROUP_DEFAULTS)
+        k = f"group_{gid}_{ver}"
+        old_notes = {p["paper_id"]: p["note"] for p in g["papers"]}
+        chosen = st.multiselect("Papers", [p for p in by_id if _included(p)], list(old_notes),
+                                format_func=_short, key=f"{k}_papers")
+        notes_now = [{"paper_id": pid,
+                      "note": st.text_input(f"{_short(pid)}: relation", old_notes.get(pid, ""),
+                                            key=f"{k}_note_{pid}",
+                                            placeholder="e.g. original · extends … · same study as … · uses … for …")}
+                     for pid in chosen]
+        main = st.selectbox("Main paper (to extract information from)", ["", *chosen], key=f"{k}_main",
+                            index=chosen.index(g["main"]) + 1 if g["main"] in chosen else 0,
+                            format_func=lambda p: _short(p) if p else "not chosen")
+        group_note = st.text_area("Group note (optional)", g["note"], key=f"{k}_gnote")
+        c1, c2, c3 = st.columns([1, 1.4, 1], vertical_alignment="center")
+        if c1.button("💾 Save group", key=f"{k}_save", type="primary"):
+            full = stored.get(gid, tools.GROUP_DEFAULTS)
+            hidden = [p for p in full["papers"] if not _included(p["paper_id"])]  # kept, with their notes
+            if not main and full["main"] and not _included(full["main"]):
+                main = full["main"]
+            try:
+                if len(notes_now) < 2:
+                    raise ValueError("A group needs at least two papers.")
+                ss.group_last = tools.save_group(
+                    settings, dict(g) | {"papers": notes_now + hidden, "main": main, "note": group_note.strip()})
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                _saved_list("Group saved ✓")
+                st.rerun()
+        if gid:
+            sure = c2.checkbox("Yes, delete this group", key=f"{k}_sure")
+            if c3.button("🗑️ Delete", key=f"{k}_del", disabled=not sure):
+                tools.delete_group(settings, gid)
+                ss.pop("group_last", None)
+                _saved_list("Group deleted")
+                st.rerun()
+        _open_buttons(chosen, k, label=_short)
+
+
 # ---------- sidebar ----------
 
 with st.sidebar:
     st.markdown("#### 📚 SLR RAG")
-    st.radio("Round", [1, 2], key="round", horizontal=True, label_visibility="collapsed", on_change=_switch_round,
-             format_func={1: "Round 1", 2: "Round 2 · taxonomy"}.get,
-             help="Round 2 re-codes every paper for the taxonomy (data/new_annotations/). "
-                  "Round 1 stays as it is and is shown read only there.")
     if R2:
-        st.button("🧬 Taxonomy", width="stretch", type="primary" if ss.view == "taxonomy" else "secondary",
+        c1, c2 = st.columns(2)
+        c1.button("🧬 Taxonomy", key="nav_tax", width="stretch", type="primary" if ss.view == "taxonomy" else "secondary",
                   on_click=_set_view, args=("paper" if ss.view == "taxonomy" else "taxonomy",),
                   help="Dimensions and their values: counts, definitions, rename/merge/move, tables, AI batch, export")
+        c2.button("🏷️ Approaches", key="nav_appr", width="stretch", type="primary" if ss.view == "coding" else "secondary",
+                  on_click=_set_view, args=("paper" if ss.view == "coding" else "coding",),
+                  help="Old approaches and tags (round 1, read only): descriptions, counts, papers")
     else:
         st.button("🏷️ Tags & approaches", width="stretch", type="primary" if ss.view == "coding" else "secondary",
                   on_click=_set_view, args=("paper" if ss.view == "coding" else "coding",),
                   help="Overview of all tags and approaches: counts, papers, descriptions, rename and merge")
+    st.button("🧰 Tools & related papers", key="nav_lists", width="stretch",
+              type="primary" if ss.view == "lists" else "secondary",
+              on_click=_set_view, args=("paper" if ss.view == "lists" else "lists",),
+              help="Tools that simulate, generate or augment event data, and groups of related papers")
     with st.expander("📝 Notes", key="notes_box"):  # fixed label: a changing label would close it
         st.text_input("New note", key="note_new", placeholder="Write a thought, press Enter",
                       label_visibility="collapsed", on_change=_add_note)
@@ -546,7 +828,7 @@ with st.sidebar:
         if R2:
             csv = taxonomy.export_table(papers, settings, review, tax).to_csv(index=False).encode("utf-8-sig")
             st.download_button("⬇️ Export round 2 (CSV)", csv, "slr_round2_export.csv", "text/csv", width="stretch",
-                               help="Round-1 decision/approaches/tags, round-2 decision, one column per dimension, "
+                               help="Old decision/approaches/tags, new decision, one column per dimension, "
                                     "new extraction fields")
         if scope and not R2:
             table = screening.export(records, scope, papers, settings, review)
@@ -595,21 +877,33 @@ with st.sidebar:
     def decision_ok(pid: str, decision) -> bool:
         return decision is None or decision_of(pid) == decision
 
+    # round 2: a third filter row, AI-prefilled papers not checked yet (🤖) or all the others
+    def ai_ok(pid: str, which) -> bool:
+        return which is None or prefilled_of(pid) == (which == "prefilled")
+
+    ai_view = ss.get("ai_view") if R2 else None
     ss.setdefault("status_view", cfg.statuses[0])
     status_names = {ALL: "All", **{s: nice(s) for s in cfg.statuses}, PENDING: "Pending"}
-    status_names = {s: f"{n} · {sum(status_ok(p, s) and decision_ok(p, ss.get('decision_view')) for p in in_db)}"
+    status_names = {s: f"{n} · {sum(status_ok(p, s) and decision_ok(p, ss.get('decision_view')) and ai_ok(p, ai_view) for p in in_db)}"
                     for s, n in status_names.items()}
     view = st.segmented_control("Status", list(status_names), format_func=status_names.get, key="status_view",
-                                label_visibility="collapsed")
-    decision_names = {d: f"{nice(d)} · {sum(status_ok(p, view) and decision_ok(p, d) for p in in_db)}"
+                                label_visibility="collapsed", on_change=_filter_clicked)
+    decision_names = {d: f"{nice(d)} · {sum(status_ok(p, view) and decision_ok(p, d) and ai_ok(p, ai_view) for p in in_db)}"
                       for d in cfg.decisions}
     decision = st.segmented_control("Decision", list(decision_names), format_func=decision_names.get,
-                                    key="decision_view", label_visibility="collapsed")
+                                    key="decision_view", label_visibility="collapsed", on_change=_filter_clicked)
+    if R2:
+        ai_names = {w: f"{label} · {sum(status_ok(p, view) and decision_ok(p, decision) and ai_ok(p, w) for p in in_db)}"
+                    for w, label in [("prefilled", "🤖 Prefilled by AI"), ("other", "Not prefilled")]}
+        ai_view = st.segmented_control("AI prefill", list(ai_names), format_func=ai_names.get, key="ai_view",
+                                       label_visibility="collapsed", on_change=_filter_clicked,
+                                       help="🤖 Prefilled by AI = filled in by the AI and not set to done yet. "
+                                            "Click again to show all papers.")
     query = st.text_input("Search", key="list_query", placeholder="🔎 Search",
                           label_visibility="collapsed").strip().lower()
 
     def shown(pid: str) -> bool:
-        return status_ok(pid, view) and decision_ok(pid, decision)
+        return status_ok(pid, view) and decision_ok(pid, decision) and ai_ok(pid, ai_view)
 
     matching = [
         p.paper_id
@@ -619,6 +913,9 @@ with st.sidebar:
     # `ordered` (what the list shows, folder then file name) is also what ◀ ▶ step through.
     ordered = [pid for pid in matching if ss.open_db is None or database_of(pid) == ss.open_db]
     target = 1  # clicking a paper always opens it on the left; "Swap papers" moves it to the right
+    # a click on a filter button opens the first paper it lists (the open one stays if nothing matches)
+    if ss.pop("filter_clicked", False) and (listed := ordered or matching):
+        ss.slot1 = listed[0]
     if query and ss.open_db is None:  # search across all databases
         render_paper_list(matching, target)
     else:
@@ -667,12 +964,13 @@ def field_widget(f: FieldDef, current, key: str):
                             format_func=names.get, **kw)
     if f.type == "select":
         opts = [None, *with_current(f.options, current)]
-        return st.selectbox(f.label, opts, index=opts.index(current),
+        return st.selectbox(f.label, opts, index=opts.index(current), accept_new_options=f.open,
                             format_func=lambda x: "—" if x is None else x, **kw)
     if f.type == "multiselect":
         current = current or []
         opts = f.options + [x for x in current if x not in f.options]
-        return st.multiselect(f.label, opts, default=current, **kw)
+        return st.multiselect(f.label, opts, default=current, accept_new_options=f.open,
+                              placeholder="Choose or type a new value" if f.open else None, **kw)
     raise ValueError(f.type)
 
 
@@ -758,8 +1056,21 @@ def _accept_decision(pid: str):
         a["decision_reasons"] = s.get("reasons", []) if a["decision"] in tax.reason_decisions else []
         if not a.get("decision_note") and s.get("rationale"):
             a["decision_note"] = s["rationale"]
+        a["ai_decision"] = s | {"response": "accepted"}
         store.save(a, asettings)
         st.toast("Decision saved ✓")
+
+
+def _reject_decision(pid: str):
+    """Keep the suggestion on disk, marked as rejected (for the you-vs-AI comparison), and hide it."""
+    a = ann_of(pid)
+    a["ai_decision"] = (a.get("ai_decision") or {}) | {"response": "rejected"}
+    store.save(a, asettings)
+    st.toast("AI suggestion rejected")
+
+
+def _close_decision(pid: str):
+    ss[f"aidec_closed_{pid}"] = True  # hidden until the paper is opened again in a new session
 
 
 def render_round1_decision(slot: int, pid: str, ann: dict):
@@ -767,10 +1078,14 @@ def render_round1_decision(slot: int, pid: str, ann: dict):
     old = old_ann(pid)
     reasons = "; ".join(old.get("decision_reasons", []))
     note = old.get("decision_note", "")
+    pre = ann.get("ai_prefilled")
+    if pre and ann["status"] != tax.done_status:
+        st.caption(f"🤖 **Prefilled by AI** ({pre.get('by')}, {str(pre.get('at', ''))[:10]}): new extraction and tags are "
+                   "filled in. Check them against the PDF, then set the status to done.")
     c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
-    c1.caption(f"**Round 1:** {old['decision']}" + (f" · {reasons}" if reasons else "") + (f" · _{note}_" if note else ""))
+    c1.caption(f"**Old decision:** {old['decision']}" + (f" · {reasons}" if reasons else "") + (f" · _{note}_" if note else ""))
     if c2.button("✨ Suggest decision", key=f"aidec_{slot}_{pid}", width="stretch",
-                 help="The AI reads the paper (and your round-1 coding) and proposes a decision. Nothing changes "
+                 help="The AI reads the paper (and your old coding) and proposes a decision. Nothing changes "
                       "until you click Accept."):
         with st.spinner("Reading the paper…"):
             try:
@@ -780,34 +1095,50 @@ def render_round1_decision(slot: int, pid: str, ann: dict):
                 result = None
         if result is not None:
             a = ann_of(pid)
-            a["ai_decision"], a["ai_model"] = result, ss.chat_model_name
+            a["ai_decision"], a["ai_model"] = result, ss.chat_model_name  # a new suggestion has no response yet
+            ss.pop(f"aidec_closed_{pid}", None)
             store.save(a, asettings)
             st.rerun()
     s = ann.get("ai_decision") or {}
-    if s.get("decision"):
-        c1, c2, c3 = st.columns([3, 0.9, 0.5], vertical_alignment="center")
-        reasons = "; ".join(s.get("reasons") or [])
-        c1.caption(f"✨ **AI: {s['decision']}**" + (f" · {reasons}" if reasons else "") +
-                   (f" — {s['rationale']}" if s.get("rationale") else ""))
-        same = s["decision"] == ann["decision"] and (s.get("reasons") or []) == ann["decision_reasons"]
-        c2.button("Accept", key=f"aidecok_{slot}_{pid}", width="stretch", disabled=same, on_click=_accept_decision,
-                  args=(pid,), help="Use the AI decision and reasons (and its rationale as note if you have none)")
-        if s.get("page"):
-            c3.button(f"p.{s['page']}", key=f"aidecpg_{slot}_{pid}", type="tertiary", on_click=_goto,
-                      args=(pid, s["page"], s.get("evidence")), help=f"“{s.get('evidence') or ''}”")
+    if s.get("decision") and not s.get("response") and not ss.get(f"aidec_closed_{pid}"):
+        with st.container(border=True):
+            reasons = "; ".join(s.get("reasons") or [])
+            st.caption(f"✨ **AI: {s['decision']}**" + (f" · {reasons}" if reasons else "") +
+                       (f" — {s['rationale']}" if s.get("rationale") else ""))
+            c1, c2, c3, c4 = st.columns([1, 1, 0.6, 0.5], vertical_alignment="center")
+            c1.button("Accept", key=f"aidecok_{slot}_{pid}", width="stretch", type="primary",
+                      on_click=_accept_decision, args=(pid,),
+                      help="Use the AI decision and reasons (and its rationale as note if you have none)")
+            c2.button("Reject", key=f"aidecno_{slot}_{pid}", width="stretch", on_click=_reject_decision, args=(pid,),
+                      help="Keep your own decision; the suggestion is hidden and remembered as rejected")
+            if s.get("page"):
+                c3.button(f"p.{s['page']}", key=f"aidecpg_{slot}_{pid}", type="tertiary", on_click=_goto,
+                          args=(pid, s["page"], s.get("evidence")), help=f"“{s.get('evidence') or ''}”")
+            c4.button("✕", key=f"aideccl_{slot}_{pid}", type="tertiary", on_click=_close_decision, args=(pid,),
+                      help="Close for now (it is shown again next time)")
+    elif s.get("response"):
+        st.caption(f"✨ AI suggested **{s['decision']}** · {s['response']}")
+
+
+def old_approach_text(n: int, with_description: bool = False) -> str:
+    """An old approach as the user named it (their own codes like "6" or "8a (…)"), not "number. name".
+    A name that is only a code gets its description, so it is readable."""
+    a = {x["number"]: x for x in approaches}.get(n)
+    if a is None:
+        return f"{n} (deleted)"
+    only_code = len(a["name"].split()) == 1
+    desc = a["description"] if (with_description or only_code) and a["description"] else ""
+    return f"{a['name']}: {desc}" if desc else a["name"]
 
 
 def render_round1_coding(pid: str):
-    """Round-1 tags, approaches and notes, read only."""
+    """Old (round-1) approaches, tags and notes, read only. Approaches and tags are always listed ("none")."""
     old = old_ann(pid)
     by_number = {a["number"]: a for a in approaches}
-    if old.get("approaches"):
-        st.caption("**R1 approaches:** " + " · ".join(
-            coding.approach_label(by_number[n]) if n in by_number else str(n) for n in old["approaches"]),
-            help="\n\n".join(f"{coding.approach_label(by_number[n])}: {by_number[n]['description']}"
-                             for n in old["approaches"] if n in by_number and by_number[n]["description"]) or None)
-    if old.get("tags"):
-        st.caption("**R1 tags:** " + " · ".join(old["tags"]))
+    st.caption("**Old approaches:** " + (" · ".join(old_approach_text(n) for n in old.get("approaches", [])) or "none"),
+        help="\n\n".join(f"{coding.approach_label(by_number[n])}: {by_number[n]['description']}"
+                         for n in old.get("approaches", []) if n in by_number and by_number[n]["description"]) or None)
+    st.caption("**Old tags:** " + (" · ".join(old["tags"]) if old.get("tags") else "none"))
     for n in (n for n in all_notes if n.get("paper_id") == pid):
         st.caption(f"📝 {n['text']}")
 
@@ -827,7 +1158,7 @@ def render_old_extraction(slot: int, pid: str):
     sections: dict[str, list[FieldDef]] = {}
     for f in review.fields:
         sections.setdefault(f.section, []).append(f)
-    st.markdown("**Round 1 (read only)**")
+    st.markdown("**Old extraction (read only)**")
     for title, fields in sections.items():
         filled = [f for f in fields if values.get(f.name) not in (None, "", [])]
         with st.expander(f"**{title}** · {len(filled)}/{len(fields)}") if title else st.container():
@@ -903,13 +1234,28 @@ def run_dimension_ai(pid: str, names: list[str] | None = None) -> bool:
     return bool(result)
 
 
-DIMENSION_GROUPS = (("hierarchy", "Hierarchy (one value per level)"), ("taxonomy", "Facets and profiles"),
-                    ("flexible", "Further characteristics"))
+DIMENSION_GROUPS = (("hierarchy", ""), ("taxonomy", "Facets and profiles"), ("flexible", ""))  # "" = no heading
 KINDS = ["hierarchy", "taxonomy", "flexible"]
+
+
+def render_round1_approaches(slot: int, pid: str):
+    """The paper's round-1 approaches with their descriptions, and its tags (read only), above the dimensions."""
+    old = old_ann(pid)
+    by_number = {a["number"]: a for a in approaches}
+    with st.container(key=f"r1appr_{slot}", border=True):
+        if old.get("approaches"):
+            for n in old["approaches"]:
+                text = old_approach_text(n, with_description=True)
+                name, _, desc = text.partition(": ")
+                st.caption(f"**Old approach {name}**" + (f": {desc}" if desc else ""))
+        else:
+            st.caption("**Old approaches:** none")
+        st.caption("**Old tags:** " + (" · ".join(old["tags"]) if old.get("tags") else "none"))
 
 
 def render_dimensions(slot: int, pid: str, ann: dict):
     """One tag box per dimension (values grow as tags), the AI's suggestion under each, + Dimension."""
+    render_round1_approaches(slot, pid)
     if not tax.dimensions:
         st.info("No dimensions yet. Add one with **+ Dimension** or in `config/dimensions.yaml`.")
     pool = {p: a for p, a in saved.items()}
@@ -918,7 +1264,7 @@ def render_dimensions(slot: int, pid: str, ann: dict):
     c1, c2, c3 = st.columns([1.3, 1.3, 1], vertical_alignment="center")
     if c1.button("✨ Suggest with AI", key=f"aidims_{slot}_{pid}", type="primary", width="stretch",
                  disabled=not tax.dimensions,
-                 help="The AI reads the paper, your round-1 coding and the saved new extraction, and proposes values "
+                 help="The AI reads the paper, your old coding and the saved new extraction, and proposes values "
                       "(preferring existing ones). They are shown under each box; nothing changes until you use them."):
         with st.spinner("Reading the paper and classifying…"):
             try:
@@ -938,10 +1284,10 @@ def render_dimensions(slot: int, pid: str, ann: dict):
     label = taxonomy.cell_label(ann, tax)
     for kind, title in DIMENSION_GROUPS:
         dims = [d for d in tax.dimensions if d.kind == kind]
-        if dims:
+        if dims and title:
             st.markdown(f"**{title}**")
-        if kind == "hierarchy" and dims:
-            st.caption(f"Cell: **{label}**" if label else "Cell: choose one value per level, from top to bottom.")
+        if kind == "hierarchy" and dims and label:
+            st.caption(f"Cell: **{label}**")
         skipped = [d for d in dims if not taxonomy.applicable(d, ann, tax) and not (ann.get("dims") or {}).get(d.name)]
         if skipped:
             st.caption("Not applicable in this cell: " + ", ".join(d.label for d in skipped))
@@ -1118,7 +1464,7 @@ def render_extraction(slot: int, pid: str, ann: dict):
                             format_func=lambda t: "All sections" if t is None else t, label_visibility="collapsed",
                             help="Fill with AI: every field, or only one section (the other fields stay as they are)")
     if c1.button("✨ Fill with AI", key=f"ai{RK}_{slot}_{pid}", type="primary", width="stretch",
-                 help="Read the paper and pre-fill the fields" + (" (your round-1 coding is given as hints)" if R2 else "")
+                 help="Read the paper and pre-fill the fields" + (" (your old coding is given as hints)" if R2 else "")
                       + ". Nothing is saved until you click Save."):
         fields = [f for f in cfg.fields if part is None or f.section == part]
         with st.spinner("Reading the paper and extracting fields…"):
@@ -1314,6 +1660,50 @@ def render_authors(slot: int, pid: str, ann: dict):
     render_results(slot, pid, ann, [{"paper_id": h} for h in hits], "author")
 
 
+PIPELINES = {"pipeline": ("🔀 Overall workflow (whole approach)", ""),  # annotation key -> (title, widget-key suffix)
+             "pipeline_core": ("⚙️ Main mechanism (how events are created)", "_core")}
+
+
+def render_pipeline(slot: int, pid: str, ann: dict, field: str = "pipeline"):
+    """A workflow diagram of the approach (round 2), drawn from a list of steps; edited as a table."""
+    steps = ann.get(field) or []
+    title, suffix = PIPELINES[field]
+    if field == "pipeline_core" and "synthetic data augmentation" in (ann.get("dims") or {}).get("aim", []):
+        title = "⚙️ Augmentation mechanism (how traces are augmented)"
+    with st.expander(title, expanded=bool(steps), key=f"pipebox_{slot}_{pid}{suffix}"):
+        if steps:
+            st.graphviz_chart(pipeline.to_dot(steps), width="content")
+            st.caption("Grey = input · blue double = output · diamond = decision. Arrow colour: :blue[new] · "
+                       ":orange[adapted] · :gray[inherited] · black = not stated · dashed = downstream use.")
+        else:
+            st.caption("No diagram yet. Add steps below.")
+        if not st.toggle("Edit steps", key=f"pipeedit_{slot}_{pid}{suffix}"):
+            return
+        ver = ss.get(f"pipever_{pid}{suffix}", 0)
+        columns = ["inputs", "action", "output", "phase", "origin"]
+        table = pd.DataFrame([s | {"inputs": "; ".join(s["inputs"])} for s in steps], columns=columns, dtype="object")
+        edited = st.data_editor(
+            table, key=f"pipetable_{slot}_{pid}{suffix}_{ver}", num_rows="dynamic", hide_index=True, width="stretch",
+            column_config={
+                "inputs": st.column_config.TextColumn("Inputs (separate with ;)", help="The first one is the main input"),
+                "action": st.column_config.TextColumn("What happens"),
+                "output": st.column_config.TextColumn("Output", help="Use the same name to connect steps"),
+                "phase": st.column_config.SelectboxColumn("Phase", options=pipeline.PHASES, default="build"),
+                "origin": st.column_config.SelectboxColumn("Origin", options=pipeline.ORIGINS, default="not stated")})
+        if st.button("💾 Save diagram", key=f"pipesave_{slot}_{pid}{suffix}"):
+            try:
+                new_steps = pipeline.clean(edited.to_dict("records"))
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                a = ann_of(pid)
+                a[field] = new_steps
+                store.save(a, asettings)
+                ss[f"pipever_{pid}{suffix}"] = ver + 1
+                st.toast("Diagram saved ✓")
+                st.rerun()
+
+
 def render_review(slot: int, pid: str, chat_height: int):
     ann = ann_of(pid)
     with st.container(key=f"reviewpanel_{slot}"):
@@ -1327,17 +1717,29 @@ def render_review(slot: int, pid: str, chat_height: int):
             t1, t2, t3, t4 = st.tabs(["📝 Extraction", "💬 Chat", "🔗 Related papers", "👤 Authors"])
         with t1:
             if R2:
+                c_show, c_wide = st.columns([1.6, 1.4], vertical_alignment="center")
+                shown = c_show.radio("Show", ["Both", "Old only", "New only"], horizontal=True, key=f"ext_show_{slot}",
+                                     label_visibility="collapsed",
+                                     help="Close the old (round 1) or new extraction; the other one then takes the "
+                                          "full width. Choose Both to open it again.")
+                shown = {"Old only": ["Old"], "New only": ["New"]}.get(shown, ["Old", "New"])
                 if not ss.compare:
-                    st.toggle("Wide extraction (hide the PDF)", key="wide_extraction",
-                              help="Old and new extraction get the full width. Evidence links show the PDF again.")
-                old_col, new_col = st.columns(2)
-                with old_col:
-                    with st.container(key=f"oldext_{slot}", height=chat_height + 140):
-                        render_old_extraction(slot, pid)
-                with new_col:
-                    with st.container(key=f"newext_{slot}", height=chat_height + 140):
-                        st.markdown("**Round 2 (new fields)**")
-                        render_extraction(slot, pid, ann)
+                    c_wide.toggle("Wide extraction (hide the PDF)", key="wide_extraction",
+                                  help="Old and new extraction get the full width. Evidence links show the PDF again.")
+                for col, which in zip(st.columns(len(shown)), shown):
+                    with col:
+                        if which == "Old":
+                            with st.container(key=f"oldext_{slot}", height=chat_height + 140):
+                                render_old_extraction(slot, pid)
+                        else:
+                            with st.container(key=f"newext_{slot}", height=chat_height + 140):
+                                st.markdown("**New extraction**")
+                                render_pipeline(slot, pid, ann)
+                                # not every paper needs a second diagram: shown when it exists or is asked for
+                                if ann.get("pipeline_core") or (ann.get("pipeline") and st.toggle(
+                                        "Add a second diagram (main mechanism)", key=f"addcore_{slot}_{pid}")):
+                                    render_pipeline(slot, pid, ann, "pipeline_core")
+                                render_extraction(slot, pid, ann)
             else:
                 render_extraction(slot, pid, ann)
         with t2:
@@ -1430,7 +1832,7 @@ def _remove_approach(number_key: str, confirm_key: str):
 def render_tags_overview(coded: dict[str, dict], active: list[str]):
     counts = coding.tag_counts(coded)
     vocab = coding.tag_vocabulary(coded)
-    untagged = sum(not saved.get(pid, {}).get("tags") for pid in active)
+    untagged = sum(not coded.get(pid, {}).get("tags") for pid in active)
     st.caption(f"{len(counts)} tag(s) · {untagged} of {len(active)} not-excluded paper(s) have no tag yet")
     left, right = st.columns([1, 1.4])
     with left:
@@ -1440,19 +1842,20 @@ def render_tags_overview(coded: dict[str, dict], active: list[str]):
         tag = st.selectbox("Papers with tag", vocab, index=None, key="ov_tag", placeholder="Choose a tag")
         if tag:
             render_paper_rows([pid for pid, a in coded.items() if tag in a.get("tags", [])], "tag")
-        with st.expander("Rename or merge a tag"):
-            old = st.selectbox("Tag", vocab, index=None, key="ov_rename_old", placeholder="Choose a tag")
-            new = st.text_input("New name", key="ov_rename_new", placeholder="Type an existing tag to merge")
-            target = coding.canonical(new, [t for t in vocab if t != old]) if new.strip() else None
-            if old and target in vocab and target != old:
-                st.caption(f"Merges **{old}** ({counts[old]} papers) into **{target}** ({counts[target]} papers).")
-            st.button("Rename / merge", key="ov_rename_go", disabled=not (old and target),
-                      on_click=_rename_tag, args=("ov_rename_old", "ov_rename_new"))
-        with st.expander("Remove a tag from all papers"):
-            st.selectbox("Tag", vocab, index=None, key="ov_remove_tag", placeholder="Choose a tag")
-            st.checkbox("Yes, remove it", key="ov_remove_tag_ok")
-            st.button("Remove", key="ov_remove_tag_go", on_click=_remove_tag, args=("ov_remove_tag", "ov_remove_tag_ok"),
-                      disabled=not (ss.get("ov_remove_tag") and ss.get("ov_remove_tag_ok")))
+        if not R2:  # round 1 is read only in round 2
+            with st.expander("Rename or merge a tag"):
+                old = st.selectbox("Tag", vocab, index=None, key="ov_rename_old", placeholder="Choose a tag")
+                new = st.text_input("New name", key="ov_rename_new", placeholder="Type an existing tag to merge")
+                target = coding.canonical(new, [t for t in vocab if t != old]) if new.strip() else None
+                if old and target in vocab and target != old:
+                    st.caption(f"Merges **{old}** ({counts[old]} papers) into **{target}** ({counts[target]} papers).")
+                st.button("Rename / merge", key="ov_rename_go", disabled=not (old and target),
+                          on_click=_rename_tag, args=("ov_rename_old", "ov_rename_new"))
+            with st.expander("Remove a tag from all papers"):
+                st.selectbox("Tag", vocab, index=None, key="ov_remove_tag", placeholder="Choose a tag")
+                st.checkbox("Yes, remove it", key="ov_remove_tag_ok")
+                st.button("Remove", key="ov_remove_tag_go", on_click=_remove_tag, args=("ov_remove_tag", "ov_remove_tag_ok"),
+                          disabled=not (ss.get("ov_remove_tag") and ss.get("ov_remove_tag_ok")))
     st.markdown("**Tags that occur together** (papers with both; the diagonal is the tag alone)")
     _table(coding.cooccurrence(coded, "tags", "tags"))
 
@@ -1460,9 +1863,30 @@ def render_tags_overview(coded: dict[str, dict], active: list[str]):
 def render_approaches_overview(coded: dict[str, dict], active: list[str]):
     counts = coding.approach_counts(coded)
     numbers = [a["number"] for a in approaches]
-    labels = {a["number"]: coding.approach_label(a) for a in approaches}
-    without = sum(not saved.get(pid, {}).get("approaches") for pid in active)
+    # round 2: the user's own approach names (codes like "8a (…)"), without the internal number
+    labels = {a["number"]: a["name"] if R2 else coding.approach_label(a) for a in approaches}
+    without = sum(not coded.get(pid, {}).get("approaches") for pid in active)
     st.caption(f"{len(approaches)} approach(es) · {without} of {len(active)} not-excluded paper(s) have none yet")
+    if R2:  # round 1 is read only in round 2
+        if approaches:
+            st.dataframe(pd.DataFrame({"Approach": [a["name"] for a in approaches],
+                                       "Description": [a["description"] for a in approaches],
+                                       "Papers": [counts[n] for n in numbers]}),
+                         hide_index=True, width="stretch",
+                         column_config={"Approach": st.column_config.TextColumn(width=220),
+                                        "Description": st.column_config.TextColumn(width=800),
+                                        "Papers": st.column_config.NumberColumn(width=60)})
+        number = st.selectbox("Papers in approach", numbers, index=None, key="ov_appr", format_func=labels.get,
+                              placeholder="Choose an approach")
+        if number:
+            pids = [pid for pid, a in coded.items() if number in a.get("approaches", [])]
+            tags = coding.tag_counts({pid: coded[pid] for pid in pids})
+            if tags:
+                st.caption("Their old tags: " + ", ".join(f"{t} ({n})" for t, n in tags.most_common()))
+            render_paper_rows(pids, "appr")
+        st.markdown("**Tags per approach** (number of papers)")
+        _table(coding.cooccurrence(coded, "approaches", "tags", row_names=labels))
+        return
     with st.form("new_approach", border=False, clear_on_submit=True):
         c1, c2, c3 = st.columns([2, 4, 1], vertical_alignment="bottom")
         c1.text_input("New approach", key="ov_new_name", placeholder="Name")
@@ -1523,11 +1947,11 @@ def render_approaches_overview(coded: dict[str, dict], active: list[str]):
 def render_coding_overview():
     """All tags and approaches of the papers in the review (excluded papers count too)."""
     c1, c2 = st.columns([4, 1], vertical_alignment="center")
-    c1.markdown("### 🏷️ Tags & approaches")
+    c1.markdown("### 🏷️ Old approaches & tags (read only)" if R2 else "### 🏷️ Tags & approaches")
     c2.button("← Back to paper", on_click=_set_view, args=("paper",), width="stretch")
     kind = st.segmented_control("Show", ["Approaches", "Tags", "Notes"], default="Approaches", key="coding_kind",
                                 label_visibility="collapsed")
-    coded = {pid: saved[pid] for pid in by_id if pid in saved}
+    coded = {pid: saved1[pid] for pid in by_id if pid in saved1}  # round-1 coding (also in round 2)
     active = [pid for pid in by_id if decision_of(pid) != review.exclude_decision]
     if kind == "Tags":
         render_tags_overview(coded, active)
@@ -1551,6 +1975,9 @@ def _rename_value(name: str, old_key: str, new_key: str):
     old, new = ss.get(old_key), (ss.get(new_key) or "").strip()
     if old and new:
         n = taxonomy.rename_value(asettings, name, old, new)
+        target = coding.canonical(new, [v for v in taxonomy.vocabulary(store.load_all(asettings), tax.dimension(name))
+                                        if v != old])
+        taxonomy.rename_seed(taxonomy_paths()[1], tax, name, old, target)
         ss[old_key], ss[new_key] = None, ""
         st.toast(f"Changed on {n} paper(s) ✓")
 
@@ -1558,6 +1985,7 @@ def _rename_value(name: str, old_key: str, new_key: str):
 def _move_value(name: str, value_key: str, dst_key: str):
     if ss.get(value_key) and ss.get(dst_key):
         n = taxonomy.move_value(asettings, name, ss[value_key], ss[dst_key])
+        taxonomy.move_seed(taxonomy_paths()[1], tax, name, ss[value_key], ss[dst_key])
         ss[value_key] = ss[dst_key] = None
         st.toast(f"Moved on {n} paper(s) ✓")
 
@@ -1565,8 +1993,20 @@ def _move_value(name: str, value_key: str, dst_key: str):
 def _remove_value(name: str, value_key: str, confirm_key: str):
     if ss.get(value_key) and ss.get(confirm_key):
         n = taxonomy.remove_value(asettings, name, ss[value_key])
+        taxonomy.remove_seed(taxonomy_paths()[1], tax, name, ss[value_key])
         ss[value_key], ss[confirm_key] = None, False
         st.toast(f"Removed from {n} paper(s) ✓")
+
+
+def _add_value(name: str, value_key: str, def_key: str):
+    value = (ss.get(value_key) or "").strip()
+    if not value:
+        return
+    value = taxonomy.add_value(taxonomy_paths()[1], tax, store.load_all(asettings), name, value)
+    if (ss.get(def_key) or "").strip():
+        taxonomy.set_definition(settings, name, value, ss[def_key])
+    ss[value_key] = ss[def_key] = ""
+    st.toast(f"“{value}” added ✓")
 
 
 def _save_dimension_settings(name: str, prefix: str):
@@ -1609,7 +2049,13 @@ def render_dimension_overview(coded: dict[str, dict]):
                                   "Definition": st.column_config.TextColumn(width=700)},
                    on_change=_edit_definitions, args=(editor_key, name, values))
     st.caption("Double-click a definition to edit it (used in the AI prompt and the exported taxonomy). "
-               "Counts: papers not excluded in round 2.")
+               "Counts: papers not excluded in round 2. Values typed on a paper appear here automatically.")
+    with st.form(f"tx_addval_{name}", border=False):
+        c1, c2, c3 = st.columns([2, 4, 1], vertical_alignment="bottom")
+        c1.text_input("New value", key=f"tx_addval_v_{name}", placeholder="Value")
+        c2.text_input("Definition (optional)", key=f"tx_addval_d_{name}", placeholder="What it means, when to choose it")
+        c3.form_submit_button("Add", icon=":material/add:", width="stretch", on_click=_add_value,
+                              args=(name, f"tx_addval_v_{name}", f"tx_addval_d_{name}"))
     left, right = st.columns([1.4, 1])
     with left:
         value = st.selectbox("Papers with value", values, index=None, key=f"tx_val_{name}", placeholder="Choose a value")
@@ -1617,7 +2063,7 @@ def render_dimension_overview(coded: dict[str, dict]):
             render_paper_rows([pid for pid, a in coded.items() if value in (a.get("dims") or {}).get(name, [])],
                               f"txval_{name}")
     with right:
-        used = sorted(counts, key=str.casefold)
+        used = values  # also values no paper uses yet
         with st.expander("Rename or merge a value"):
             st.selectbox("Value", used, index=None, key=f"tx_ren_old_{name}", placeholder="Choose a value")
             st.text_input("New name", key=f"tx_ren_new_{name}", placeholder="Type an existing value to merge")
@@ -1629,7 +2075,7 @@ def render_dimension_overview(coded: dict[str, dict]):
                          key=f"tx_mv_dst_{name}", placeholder="Dimension")
             st.button("Move", key=f"tx_mv_go_{name}", on_click=_move_value,
                       args=(name, f"tx_mv_val_{name}", f"tx_mv_dst_{name}"))
-        with st.expander("Remove a value from all papers"):
+        with st.expander("Remove a value"):
             st.selectbox("Value", used, index=None, key=f"tx_rm_val_{name}", placeholder="Choose a value")
             st.checkbox("Yes, remove it", key=f"tx_rm_ok_{name}")
             st.button("Remove", key=f"tx_rm_go_{name}", on_click=_remove_value,
@@ -1642,7 +2088,8 @@ def render_box(coded: dict[str, dict]):
         dims = [d for d in tax.dimensions if d.kind == kind]
         if not dims:
             continue
-        st.markdown(f"**{title}**")
+        if title:
+            st.markdown(f"**{title}**")
         rows = []
         for d in dims:
             c = taxonomy.counts(coded, d.name)
@@ -1654,6 +2101,23 @@ def render_box(coded: dict[str, dict]):
                      column_config={"Values (papers)": st.column_config.TextColumn(width=900)})
 
 
+def render_field_box(coded: dict[str, dict]):
+    """The list fields of the new extraction (facets, profiles, comparison) with paper counts per value."""
+    fields = taxonomy.list_fields(tax)
+    if not fields:
+        return
+    st.markdown("**Facets, perspective profile and comparison** (list fields of the new extraction)")
+    rows = []
+    for f in fields:
+        c = taxonomy.field_counts(coded, f)
+        rows.append({"Section": f.section, "Field": f.label,
+                     "Values (papers)": "  |  ".join(f"{v} ({n})" for v, n in sorted(c.items(), key=lambda x: -x[1])),
+                     "Papers without value": sum((a.get("fields") or {}).get(f.name) in (None, "", [])
+                                                 for a in coded.values())})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                 column_config={"Values (papers)": st.column_config.TextColumn(width=800)})
+
+
 def render_cross(coded: dict[str, dict]):
     labels = {d.name: d.label for d in tax.dimensions}
     c1, c2 = st.columns(2)
@@ -1661,10 +2125,10 @@ def render_cross(coded: dict[str, dict]):
     b = c2.selectbox("Columns", list(labels), index=min(1, len(labels) - 1), format_func=labels.get, key="tx_cross_b")
     st.caption("Number of papers with both values")
     _table(taxonomy.cross(coded, a, b))
-    st.markdown("**Round 1 → round 2**: old approaches or tags against the values of a dimension")
+    st.markdown("**Old → new**: old approaches or tags against the values of a dimension")
     c1, c2 = st.columns(2)
     name = c1.selectbox("Dimension", list(labels), format_func=labels.get, key="tx_old_dim")
-    attr = c2.radio("Round 1", ["approaches", "tags"], horizontal=True, key="tx_old_attr")
+    attr = c2.radio("Old", ["approaches", "tags"], horizontal=True, key="tx_old_attr")
     row_names = {x["number"]: coding.approach_label(x) for x in approaches} if attr == "approaches" else None
     _table(taxonomy.old_vs_new(saved1, coded, attr, name, row_names))
 
@@ -1722,7 +2186,7 @@ def render_hierarchy(coded: dict[str, dict]):
         st.info("No hierarchy levels yet: give dimensions `kind: hierarchy` in config/dimensions.yaml.")
         return
     table = taxonomy.cells(coded, tax)
-    without = sum(not any(taxonomy.cell(a, tax)) for a in coded.values())
+    without = sum(not taxonomy.cell_paths(a, tax) for a in coded.values())
     st.caption(f"{len(table)} cell(s) in use · {without} paper(s) without any level yet · "
                "levels: " + " › ".join(d.label for d in tax.hierarchy))
     if table.empty:
@@ -1751,6 +2215,7 @@ def render_taxonomy_overview():
         render_hierarchy(coded)
     elif kind == "Box":
         render_box(coded)
+        render_field_box(coded)
     elif kind == "Tables":
         render_cross(coded)
     elif kind == "Progress & AI":
@@ -1772,7 +2237,9 @@ def render_taxonomy_overview():
 # ---------- main ----------
 
 height = 900  # starting size only: the PDF height/width are dragged in the browser (script at the top)
-if ss.view == "coding" and not R2:
+if ss.view == "lists":
+    render_lists_overview()
+elif ss.view == "coding":
     render_coding_overview()
 elif ss.view == "taxonomy" and R2:
     render_taxonomy_overview()

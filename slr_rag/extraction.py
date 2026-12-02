@@ -29,9 +29,12 @@ def _normalize(f: FieldDef, value):
     if f.type not in ("select", "multiselect") or value is None:
         return value
     canon = {" ".join(o.split()).casefold(): o for o in f.options}
+    # models often drop an option's explanation in brackets: "resource-constrained" -> "resource-constrained (queues)"
+    short = {" ".join(o.split(" (")[0].split()).casefold(): o for o in f.options if " (" in o}
 
     def one(v: str) -> str:
-        return canon.get(" ".join(str(v).split()).casefold(), v)
+        key = " ".join(str(v).split()).casefold()
+        return canon.get(key) or short.get(key) or v
 
     if f.type == "select":
         return one(value)

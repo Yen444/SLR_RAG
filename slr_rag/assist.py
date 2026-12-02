@@ -22,13 +22,15 @@ supporting the decision, and its page number from the [Page N] markers."""
 DIMENSIONS_PROMPT = """You classify a scientific paper along the dimensions of a taxonomy under development.
 For every dimension: choose the value(s) that describe the paper's own approach (not related work), as demonstrated
 in the paper (not what a framework promises). Use the definitions given for the values.
-Strongly prefer the existing values listed for the dimension; propose a new short value only when none fits.
-Use exactly one value for single-value dimensions and for hierarchy levels. Use an empty list when the paper gives
+Use an existing value when it describes the paper accurately. If none does, or the nearest one would hide what
+distinguishes the approach, propose a new short value that another paper could share.
+Use one value for single-value dimensions. Use an empty list when the paper gives
 no basis for the dimension. For values written as "family / detail", keep that form.
 Give a one-sentence reason, a short verbatim quote from the paper, and its page from the [Page N] markers."""
 
-HIERARCHY_INTRO = """These dimensions are the levels of a hierarchy, from general to specific; together they put the
-paper into exactly one cell. Decide them in order: each level narrows the previous one."""
+HIERARCHY_INTRO = """These dimensions are the levels of a hierarchy, from general to specific. Decide them in order:
+each level narrows the previous one and must not repeat it. Give several values whenever several apply; for the
+mechanism, tag everything that creates or changes events, including noise injection, optional modes and fallbacks."""
 
 FACETS_INTRO = """The paper's cell in the hierarchy is already decided: {cell}.
 Classify the remaining dimensions for a paper in this cell."""
@@ -115,7 +117,8 @@ def suggest_dimensions(paper: Paper, settings: Settings, tax: TaxonomyConfig, vo
     values = {v for vs in chosen.values() for v in vs}
     rest = [d for d in wanted if d.kind != "hierarchy" and not (set(d.not_for) & values)]
     if rest:
-        path = " > ".join(f"{d.label}: {chosen[d.name][0]}" for d in tax.hierarchy if chosen.get(d.name)) or "not coded yet"
+        path = " > ".join(f"{d.label}: {' + '.join(chosen[d.name])}" for d in tax.hierarchy if chosen.get(d.name)) \
+            or "not coded yet"
         result |= _ask_dimensions(paper, settings, tax, rest, vocab, definitions, FACETS_INTRO.format(cell=path),
                                   context, model)
     return result

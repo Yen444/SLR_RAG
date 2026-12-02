@@ -23,6 +23,7 @@ class FieldDef(BaseModel):
     placeholder: str = ""  # example text shown in an empty text box
     height: int | None = None  # longtext only: box height in px
     specify: str = ""  # label of an extra free-text box, saved as <name>_specify (e.g. "Other (specify)")
+    open: bool = False  # select/multiselect: values not in `options` can be typed in (the list grows per paper)
     section: str = ""  # set from the `sections:` list
 
     @model_validator(mode="after")
@@ -96,8 +97,6 @@ class DimensionDef(BaseModel):
     def _check(self):
         if not self.label:
             self.label = self.name.replace("_", " ").capitalize()
-        if self.kind == "hierarchy":
-            self.multi = False  # one value per level, so every paper ends in one cell
         return self
 
 
@@ -161,6 +160,7 @@ class Settings(BaseModel):
     max_context_chars: int = 400_000
     csv_columns: dict[str, list[str]] = {}  # merged over DEFAULT_CSV_COLUMNS
     annotations_subdir: str = "annotations"  # round 2 uses a copy of the settings (see round2())
+    review_round: Literal[1, 2] = 1  # 2 = taxonomy re-coding in data/new_annotations/ (round 1 shown read only)
 
     @model_validator(mode="after")
     def _check(self):

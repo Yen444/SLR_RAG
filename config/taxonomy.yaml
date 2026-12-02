@@ -1,8 +1,9 @@
 # Round 2 (re-coding for the taxonomy): edit freely, changes show up when the app reruns.
 # Round-2 data is saved in data/new_annotations/; round 1 (data/annotations/) is only read and shown on the left.
-# The classification (L1-L4, facets, perspective profile, comparison) is done with the dimension tags in
-# config/dimensions.yaml; their AI suggestions keep a quote and page. The fields below only hold what a tag cannot:
-# steps, names, numbers, links and notes. "→ F1" in a description names the dimensions a field details.
+# Tags (config/dimensions.yaml): only the hierarchy L1-L4 and free columns (usage, formalism, tools, other).
+# Everything else is extracted here: text fields for steps, names, numbers and links, and list fields
+# (select/multiselect, `open: true` = values not listed can be typed in) for the facets, perspective profile and
+# comparison. List options are the starting values; they are given to the AI, which prefers them.
 
 statuses: [todo, done]
 done_status: done
@@ -25,171 +26,498 @@ ai_instructions: |
   - Data augmentation means the output keeps the original log and adds or modifies traces; otherwise it is generation.
   - Skip what does not apply: if no event data is generated, leave the output, perspective and evaluation-of-data
     items empty; hybrid items only apply when two mechanisms both shape the events.
+  - List fields: choose from the listed options whenever one fits (exact spelling); add a new short value only
+    when none fits. Choose "no evaluation" style values explicitly when the paper has none.
   - Perspectives: report a perspective only if the generation mechanism models or controls it, not because an
     attribute appears in the output.
   - Write limitations you notice yourself as interpretation ("Possibly ...").
 
 sections:
-  - title: R1. Scope
-    fields:
-      - name: application_domain
-        label: R1.1 Application domain
-        type: select
-        options: [General-purpose, Domain-specific]
-        specify: Domain (if domain-specific)
-        description: >-
-          Is the approach general-purpose or built for a specific domain (e.g. healthcare, manufacturing, supply chain,
-          software projects, RPA)? If domain-specific, name the domain in the box. Being demonstrated on a case from a
-          domain does not make a general method domain-specific.
-
-  - title: R2. Input
-    fields:
-      - name: all_inputs
-        label: R2.1 Inputs (all)
-        type: longtext
-        height: 120
-        description: >-
-          → H1. List EVERY input the approach accepts, one per line, marked required or optional: models (formalism),
-          event logs (with the attributes needed), parameters and settings, configuration files, other data
-          (sensor, ERP, expert input), random seeds, targets or constraints.
-        placeholder: "- (required) …
-- (optional) …"
-
-  - title: R3. Mechanism
-    fields:
-      - name: overall_workflow
-        label: R3.1 Overall workflow (the whole approach)
-        type: longtext
-        height: 100
-        description: >-
-          Overview of the whole approach as a chain of stages, of which generation/simulation is one, e.g.
-          "discovery → simulation → analysis → optimisation" or "train generator → generate → evaluate utility".
-          Name each stage and what passes between them. No details of the generation itself (that is R3.2).
-        placeholder: "Stage 1 … → Stage 2 … → Stage 3 …"
-      - name: core_workflow
-        label: R3.2 Core workflow (main generation / simulation mechanism)
-        type: longtext
-        height: 180
-        description: >-
-          → F2, F3. Only the mechanism that actually writes the events, step by step, naming the technique
-          (e.g. discrete-event simulation, token game, ASP solving, LSTM sampling). If several mechanisms are combined,
-          say which one is main and how they are coupled.
-        placeholder: "Technique: … 1) … 2) … 3) …"
-      - name: model_acquisition_steps
-        label: R3.3 Supporting mechanism (how the generator / model is obtained)
-        type: longtext
-        height: 120
-        description: >-
-          → F1. Steps before events are produced and how each parameter is estimated: discovery algorithms,
-          transformation target, expert step, modifications, calibration loop and objective, network training.
-          Write "given as input" if nothing is done.
-
-  - title: R4. Output and perspectives
-    fields:
-      - name: output_detail
-        label: R4.1 Generated output
-        type: longtext
-        height: 80
-        description: >-
-          → G1, G2. The artefacts produced, their format, the event attributes present, the log sizes demonstrated
-          (traces/events) and the ground truth delivered with them.
-      - name: perspectives
-        label: R4.2 Perspectives covered
-        type: multiselect
-        options: [Control flow, Time, Resources, Data, Other (specify)]
-        specify: Other perspectives
-        description: >-
-          → P1–P6. Perspectives the generation mechanism explicitly models or controls (not just attributes that
-          appear in the output). Details per perspective below.
-      - name: perspective_control_flow
-        label: R4.3 Control flow
-        type: longtext
-        height: 68
-        description: → P1. How control flow is modelled (choice, concurrency, loops, long-term dependencies, constraints, deviations).
-      - name: perspective_time
-        label: R4.4 Time
-        type: longtext
-        height: 68
-        description: → P2. How time is modelled (timestamps, durations and their distributions, arrivals, waiting, calendars, delays, drift).
-      - name: perspective_resources
-        label: R4.5 Resources
-        type: longtext
-        height: 68
-        description: → P3. How resources are modelled (labels, roles, individuals, availability, allocation, behaviour, organisation).
-      - name: perspective_data
-        label: R4.6 Data
-        type: longtext
-        height: 68
-        description: → P4. How data is modelled (case/event attributes, value generation, data-dependent routing, correlations, updates).
-
-  - title: R5. Evaluation
-    fields:
-      - name: evaluation_reported
-        label: R5.1 Evaluation reported
-        type: select
-        options: [Evaluation reported, Illustrative example only, No evaluation]
-        description: >-
-          → I1. Does the paper evaluate the approach or its generated data? "Illustrative example only" = a running example
-          or demo without assessing quality. "No evaluation" = neither; then leave the other evaluation fields empty
-          except a note why, if the paper says.
-      - name: evaluation_setup
-        label: R5.2 Evaluation setup
-        type: longtext
-        height: 100
-        description: → I1–I3. Baselines compared with, datasets/models/case studies by name, and the measures by name. Write "No evaluation reported" if there is none.
-        placeholder: "Baselines: … | Data: … | Measures: …"
-      - name: evaluation_results
-        label: R5.3 Main results
-        type: longtext
-        height: 100
-        description: The main findings, with the key numbers. Empty if there is no evaluation.
-
-  - title: R6. Contribution and tool
-    fields:
-      - name: contribution_vs_inherited
-        label: R6.1 Contribution vs inherited
-        type: longtext
-        height: 100
-        description: → F7, tools. What is new in this paper, and what is reused from existing tools or earlier papers.
-      - name: tool
-        label: R6.2 Tool
-        type: select
-        options: [No tool, Tool described (not available), Tool available, Other (specify)]
-        specify: Tool name and kind (library, web app, desktop, plug-in)
-        description: >-
-          → J1. Is there a tool implementing the approach? "Tool available" needs a stated link or repository (R4.3).
-          Give the tool's name and kind in the box.
-      - name: tool_link
-        label: R6.3 Link to the tool
-        type: text
-        description: Repository or download/web link exactly as stated in the paper.
-        placeholder: https://…
-      - name: paper_family
-        label: R6.4 Paper family
-        type: text
-        description: Earlier or later papers of the same approach or tool (e.g. conference → journal version, tool paper), and what this one adds.
-
-  - title: R7. Configuration
-    fields:
-      - name: configurable_aspects
-        label: R7.1 What can be configured
-        type: longtext
-        height: 120
-        description: >-
-          → F6, H2, H3. List, according to the paper only, every aspect a user can configure (one per line), and how
-          if stated (GUI, configuration file, API, command line). Do not add aspects the paper does not mention.
-        placeholder: "- … (via …)
-- …"
-
-  - title: R8. Notes
-    fields:
-      - name: limitations
-        label: R8.1 Limitations
-        type: longtext
-        height: 80
-        description: Limitations stated by the authors, and ones you notice (marked "Possibly ...").
-      - name: taxonomy_notes
-        label: R8.2 Notes for the taxonomy
-        type: longtext
-        height: 80
-        description: Borderline cases, why the paper is hard to classify, ideas for new dimensions or values. Left for the human coder.
+- title: R1. Scope
+  fields:
+  - name: application_domain
+    label: R1.1 Application domain
+    type: select
+    options:
+    - General-purpose
+    - Domain-specific
+    specify: Domain (if domain-specific)
+    description: Is the approach general-purpose or built for a specific domain (e.g. healthcare, manufacturing,
+      supply chain, software projects, RPA)? If domain-specific, name the domain in the box. Being demonstrated
+      on a case from a domain does not make a general method domain-specific.
+- title: R2. Input
+  fields:
+  - name: all_inputs
+    label: R2.1 Inputs (all)
+    type: longtext
+    height: 120
+    placeholder: '- (required) … - (optional) …'
+    description: '→ H1. List EVERY input the approach accepts, one per line, marked (required) or (optional), with the
+      details: models (formalism), event logs (minimum attributes needed, e.g. start + end timestamps, resources),
+      process parameters, generator and run settings, configuration files, other data (sensor, ERP, expert input),
+      random seeds, targets or constraints. Inputs of an alternative mode are (optional). R2.2 and R2.3 summarise this
+      list at a high level.'
+  - name: required_input
+    label: R2.2 Required input (high level)
+    type: multiselect
+    options:
+    - process model
+    - event log
+    - other execution data
+    - expert knowledge
+    - process parameters
+    - generator settings
+    - method settings
+    - run settings
+    open: true
+    description: 'What MUST a user supply to run the approach in the mode the paper presents as its method? High-level
+      kinds only; the details (formalism, log attributes, formats) stay in R2.1. Values: process model = any formalism
+      (BPMN, Petri net, process tree, Declare, CPN; the type goes to Process representation); event log = any log
+      (XES/CSV, object-centric), whatever attributes; other execution data = sensor, ERP, MES, UI or location records
+      that are not an event log; expert knowledge = interviews, estimates, corrections by domain experts; process
+      parameters = values that describe the process (durations, branching probabilities, arrival rates, resources,
+      calendars, permissions, data values); generator settings = settings of a random structure generator (number of
+      activities, pattern probabilities), not of a process; method settings = settings of the approach''s own algorithms
+      (discovery thresholds, training hyperparameters, optimiser parameters, objective functions); run settings = settings that only steer the output (number
+      of cases, horizon, random seed, noise level, drift points, output format). An alternative mode goes into R2.3.
+      If no value fits or one fits only weakly, add a new high-level value.'
+  - name: optional_input
+    label: R2.3 Optional input (high level)
+    type: multiselect
+    options:
+    - process model
+    - event log
+    - other execution data
+    - expert knowledge
+    - process parameters
+    - generator settings
+    - method settings
+    - run settings
+    open: true
+    description: 'What CAN a user supply but does not have to: optional inputs and the inputs of alternative modes (e.g.
+      PLG2: a BPMN model instead of random generation; SIMOD: a BPMN model instead of discovery). Same high-level values
+      as R2.2; a kind may appear in both (e.g. some run settings required, others optional). Inputs with defaults
+      count as optional. If no value fits or one fits only weakly, add a new high-level value.'
+- title: R3. Mechanism
+  fields:
+  - name: overall_workflow
+    label: R3.1 Overall workflow (the whole approach)
+    type: longtext
+    height: 100
+    placeholder: Stage 1 … → Stage 2 … → Stage 3 …
+    description: Overview of the whole approach as a chain of stages, of which generation/simulation is one, e.g.
+      "discovery → simulation → analysis → optimisation" or "train generator → generate → evaluate utility". Name
+      each stage and what passes between them. No details of the generation itself (that is R3.2).
+  - name: core_workflow
+    label: R3.2 Core workflow (main generation / simulation mechanism)
+    type: longtext
+    height: 180
+    placeholder: 'Technique: … 1) … 2) … 3) …'
+    description: → F2, F3. Only the mechanism that actually writes the events, step by step, naming the technique
+      (e.g. discrete-event simulation, token game, ASP solving, LSTM sampling). If several mechanisms are combined,
+      say which one is main and how they are coupled.
+  - name: model_acquisition_steps
+    label: R3.3 Supporting mechanism (how the generator / model is obtained)
+    type: longtext
+    height: 120
+    description: '→ F1. Steps before events are produced and how each parameter is estimated: discovery algorithms,
+      transformation target, expert step, modifications, calibration loop and objective, network training. Write
+      "given as input" if nothing is done.'
+  - name: model_acquisition
+    label: R3.4 Model acquisition (supporting mechanism)
+    type: multiselect
+    options:
+    - given
+    - randomly generated
+    - transformed / compiled
+    - discovered from data
+    - discovered + expert-refined
+    - modified (mutation, deviation, variant, redesign)
+    - calibrated in a loop
+    - trained (ML/DL)
+    open: true
+    description: How does the executable model/generator come to exist before events are produced? given = used
+      as supplied; transformed = compiled or mapped into another formalism/simulator; discovered = mined/parameterised
+      from data; modified = mutated, extended, redesigned or varied; calibrated = settings tuned in a simulate-compare
+      loop; trained = neural network fitted to data.
+  - name: technique
+    label: R3.5 Generation technique
+    type: multiselect
+    options:
+    - simulation / discrete-event
+    - simulation / token game or playout
+    - simulation / agent-based
+    - simulation / system dynamics
+    - reasoning / ASP
+    - reasoning / CSP or SAT
+    - reasoning / abduction
+    - reasoning / automaton path sampling
+    - reasoning / probabilistic programming
+    - statistical / Markov chain
+    - statistical / frequency sampling or forecasting
+    - deep generative / LSTM or transformer
+    - deep generative / GAN, VAE or diffusion
+    - trace transformation / insert-delete-replace
+    - real-system execution
+    open: true
+    description: The concrete technique that writes the events, as "family / technique" (several only for hybrids).
+  - name: hybrid_pattern
+    label: R3.6 Hybridisation pattern
+    type: select
+    options:
+    - single mechanism
+    - sequential pipeline
+    - embedded at runtime
+    - multi-level feedback
+    - generate-and-test loop
+    open: true
+    description: How are mechanisms combined? sequential = one's output feeds the next; embedded = a learned/other
+      component is called inside the simulation at runtime; feedback = levels exchange parameters repeatedly; generate-and-test
+      = generate, evaluate against a target, regenerate.
+  - name: time_semantics
+    label: R3.7 Time semantics
+    type: select
+    options:
+    - order only (no timestamps)
+    - sampled durations (no contention)
+    - resource-constrained (queues, calendars)
+    - aggregate (time windows)
+    open: true
+    description: How is time produced? order only = no real timestamps; sampled durations = timestamps from distributions
+      without resource queueing; resource-constrained = discrete-event clock with contention/queues/calendars; aggregate
+      = time windows.
+  - name: initial_state
+    label: R3.8 Initial state
+    type: select
+    options:
+    - empty system (long-term)
+    - current state (short-term)
+    open: true
+    description: Does generation start from an empty system (long-term) or from a reconstructed current state of
+      running cases (short-term)?
+  - name: generation_control
+    label: R3.9 Generation control
+    type: multiselect
+    options:
+    - reproduce model behaviour
+    - scenario parameters (what-if)
+    - target log features or purposes
+    - concept drift
+    - noise / deviations with ground truth
+    - negative (non-conforming) traces
+    - conditional generation
+    - privacy guarantee
+    open: true
+    description: What can the user steer about the output beyond running the model? reproduce = output follows the
+      model only; scenario parameters = what-if changes; targeted = the generator aims at given output properties.
+- title: R4. Output and perspectives
+  fields:
+  - name: output_detail
+    label: R4.1 Generated output
+    type: longtext
+    height: 80
+    description: → G1, G2. The artefacts produced, their format, the event attributes present, the log sizes demonstrated
+      (traces/events) and the ground truth delivered with them.
+  - name: output_format
+    label: R4.2 Output format
+    type: multiselect
+    options:
+    - XES
+    - CSV
+    - OCEL (JSON/XML/SQLite)
+    - event stream
+    - database records
+    - tool-specific format
+    open: true
+    description: In which format(s) is the generated event data written? Leave empty if no event data is generated.
+  - name: ground_truth
+    label: R4.3 Ground truth delivered
+    type: multiselect
+    options:
+    - none
+    - reference process model
+    - deviation / noise labels
+    - concept-drift points
+    - trace class or outcome labels
+    - known causes of behaviour
+    - privacy guarantee (epsilon)
+    open: true
+    description: Which ground truth comes with the generated data (for evaluating techniques that use it)? Leave
+      empty if no event data is generated.
+  - name: perspectives
+    label: R4.4 Perspectives covered
+    type: multiselect
+    options:
+    - Control flow
+    - Time
+    - Resources
+    - Data
+    - Other (specify)
+    specify: Other perspectives
+    description: → P1–P6. Perspectives the generation mechanism explicitly models or controls (not just attributes
+      that appear in the output). Details per perspective below.
+  - name: p_control_flow
+    label: R4.5 Control flow (levels)
+    type: multiselect
+    options:
+    - activity sequences only
+    - exclusive choice
+    - concurrency
+    - loops
+    - long-term dependencies
+    - declarative constraints
+    - sub-processes / multi-instance
+    - non-conforming behaviour
+    open: true
+    description: Which control-flow behaviour can the generator produce (as demonstrated)? Choose every level that
+      applies. Leave empty if no event data is generated.
+  - name: perspective_control_flow
+    label: R4.6 Control flow (details)
+    type: longtext
+    height: 68
+    description: → P1. How control flow is modelled (choice, concurrency, loops, long-term dependencies, constraints,
+      deviations).
+  - name: p_time
+    label: R4.7 Time (levels)
+    type: multiselect
+    options:
+    - no timestamps (order only)
+    - single timestamp
+    - start and end timestamps (lifecycle)
+    - activity duration distributions
+    - case arrival process
+    - waiting from resource contention
+    - calendars / working hours
+    - extraneous delays
+    - time-varying behaviour (drift, seasonality)
+    open: true
+    description: How is the time perspective covered? From no timestamps to resource-driven waiting and calendars.
+      Leave empty if no event data is generated.
+  - name: perspective_time
+    label: R4.8 Time (details)
+    type: longtext
+    height: 68
+    description: → P2. How time is modelled (timestamps, durations and their distributions, arrivals, waiting, calendars,
+      delays, drift).
+  - name: p_resources
+    label: R4.9 Resources (levels)
+    type: multiselect
+    options:
+    - no resources
+    - resource label only
+    - pools / roles
+    - individual resources
+    - resource availability calendars
+    - allocation policy
+    - resource behaviour (workload, multitasking, fatigue)
+    - organisational structure / hierarchy
+    open: true
+    description: How is the resource perspective covered? From none to individual behaviour and organisational structure.
+      Leave empty if no event data is generated.
+  - name: perspective_resources
+    label: R4.10 Resources (details)
+    type: longtext
+    height: 68
+    description: → P3. How resources are modelled (labels, roles, individuals, availability, allocation, behaviour,
+      organisation).
+  - name: p_data
+    label: R4.11 Data (levels)
+    type: multiselect
+    options:
+    - no data attributes
+    - case attributes
+    - event attributes
+    - data-dependent routing (guards, decisions)
+    - correlated / conditional values
+    - semantically realistic values (ontology, LLM)
+    - data updates during execution
+    open: true
+    description: How is the data perspective covered? From none to correlated, semantically realistic values that
+      drive routing. Leave empty if no event data is generated.
+  - name: perspective_data
+    label: R4.12 Data (details)
+    type: longtext
+    height: 68
+    description: → P4. How data is modelled (case/event attributes, value generation, data-dependent routing, correlations,
+      updates).
+  - name: p_multi_case
+    label: R4.13 Case and object interaction
+    type: multiselect
+    options:
+    - independent cases
+    - inter-case resource contention
+    - batching
+    - object-centric relations
+    - multiple interacting processes / organisations
+    - message exchange
+    open: true
+    description: Are cases generated independently, or do cases, objects or processes interact? Leave empty if no
+      event data is generated.
+  - name: p_further
+    label: R4.14 Further perspectives / log types
+    type: multiselect
+    options:
+    - cost
+    - location
+    - sensor / IoT data
+    - UI events and screenshots
+    - security / access data
+    - recording errors / data-quality issues
+    open: true
+    description: Further perspectives or special event data (cost, location, sensor/IoT, UI and screenshots, security/access,
+      data quality issues). Leave empty if no event data is generated.
+- title: R5. Evaluation
+  fields:
+  - name: evaluation_reported
+    label: R5.1 Evaluation reported
+    type: select
+    options:
+    - Evaluation reported
+    - Illustrative example only
+    - No evaluation
+    description: → I1. Does the paper evaluate the approach or its generated data? "Illustrative example only" =
+      a running example or demo without assessing quality. "No evaluation" = neither; then leave the other evaluation
+      fields empty except a note why, if the paper says.
+  - name: evaluation_type
+    label: R5.2 Evaluation type
+    type: multiselect
+    options:
+    - no evaluation
+    - illustrative example
+    - case study
+    - comparison with real event log
+    - comparison with other generators
+    - downstream utility (task performance)
+    - expert evaluation
+    - scalability / runtime
+    open: true
+    description: How is the approach or its generated data evaluated?
+  - name: fidelity_measures
+    label: R5.3 Fidelity measures (by perspective)
+    type: multiselect
+    options:
+    - control flow (fitness, precision, CFLD, n-gram)
+    - time (EMD of durations, cycle time)
+    - resources (utilisation, handover)
+    - data attributes (distribution distance)
+    - KPI comparison
+    - privacy / disclosure risk
+    - log features / diversity
+    open: true
+    description: Which kinds of measures compare generated and real/expected data? Group them by perspective.
+  - name: evaluation_data
+    label: R5.4 Evaluation data
+    type: multiselect
+    options:
+    - public real logs (BPIC etc.)
+    - synthetic logs or models
+    - private / industrial data
+    - none
+    open: true
+    description: What data is the evaluation run on?
+  - name: evaluation_setup
+    label: R5.5 Evaluation setup
+    type: longtext
+    height: 100
+    placeholder: 'Baselines: … | Data: … | Measures: …'
+    description: → I1–I3. Baselines compared with, datasets/models/case studies by name, and the measures by name.
+      Write "No evaluation reported" if there is none.
+  - name: evaluation_results
+    label: R5.6 Main results
+    type: longtext
+    height: 100
+    description: The main findings, with the key numbers. Empty if there is no evaluation.
+- title: R6. Contribution and tool
+  fields:
+  - name: contribution_vs_inherited
+    label: R6.1 Contribution vs inherited
+    type: longtext
+    height: 100
+    description: → F7, tools. What is new in this paper, and what is reused from existing tools or earlier papers.
+  - name: contribution_focus
+    label: R6.2 Contribution focus
+    type: multiselect
+    options:
+    - generation engine / semantics
+    - model acquisition method
+    - single model component
+    - generation control
+    - state initialisation
+    - interoperability / transformation
+    - implementation (tool or library)
+    - application study
+    open: true
+    description: Which part does the paper itself contribute? engine = new way to produce events; acquisition =
+      new way to obtain the model; component = one model component improved (arrivals, delays, calendars, resource
+      behaviour); control = steering the output; state = initialisation; interoperability = formats/mappings/specifications;
+      implementation = tool/library of existing methods; application = applies existing methods to a case.
+  - name: tool
+    label: R6.3 Tool
+    type: select
+    options:
+    - No tool
+    - Tool described (not available)
+    - Tool available
+    - Other (specify)
+    specify: Tool name and kind (library, web app, desktop, plug-in)
+    description: → J1. Is there a tool implementing the approach? "Tool available" needs a stated link or repository
+      (R4.3). Give the tool's name and kind in the box.
+  - name: tool_link
+    label: R6.4 Link to the tool
+    type: text
+    placeholder: https://…
+    description: Repository or download/web link exactly as stated in the paper.
+  - name: paper_family
+    label: R6.5 Paper family
+    type: text
+    description: Earlier or later papers of the same approach or tool (e.g. conference → journal version, tool paper),
+      and what this one adds.
+- title: R7. Configuration
+  fields:
+  - name: configuration_interface
+    label: R7.1 Configuration interface
+    type: multiselect
+    options:
+    - graphical user interface
+    - configuration file (YAML/JSON/XML)
+    - programming API / library
+    - command line
+    - annotations in the model
+    - not configurable
+    open: true
+    description: How does a user configure the generator?
+  - name: configurable_aspect_types
+    label: R7.2 Configurable aspects
+    type: multiselect
+    options:
+    - number of cases / log size
+    - arrival process
+    - durations
+    - routing probabilities
+    - resources and calendars
+    - data attribute domains
+    - noise / deviations
+    - random seed (reproducible)
+    - simulation horizon / start time
+    open: true
+    description: What can the user explicitly configure?
+  - name: configurable_aspects
+    label: R7.3 What can be configured
+    type: longtext
+    height: 120
+    placeholder: '- … (via …) - …'
+    description: → F6, H2, H3. List, according to the paper only, every aspect a user can configure (one per line),
+      and how if stated (GUI, configuration file, API, command line). Do not add aspects the paper does not mention.
+- title: R8. Notes
+  fields:
+  - name: limitations
+    label: R8.1 Limitations
+    type: longtext
+    height: 80
+    description: Limitations stated by the authors, and ones you notice (marked "Possibly ...").
+  - name: taxonomy_notes
+    label: R8.2 Notes for the taxonomy
+    type: longtext
+    height: 80
+    description: Borderline cases, why the paper is hard to classify, ideas for new dimensions or values. Left for
+      the human coder.
